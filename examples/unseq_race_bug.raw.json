@@ -1,0 +1,101 @@
+{
+  "schema": 2,
+  "target": "x86_64-linux-gnu",
+  "tags": [],
+  "globals": [],
+  "funs": [
+    {
+      "id": 0,
+      "name": "main",
+      "retTy": {
+        "kind": "int",
+        "intType": {
+          "signedness": "signed",
+          "rank": "int",
+          "isPlainChar": false
+        }
+      },
+      "params": [],
+      "body": {
+        "k": "block",
+        "scopeId": 1,
+        "stmts": [
+          {
+            "k": "decl",
+            "declId": 10,
+            "name": "x",
+            "ty": {
+              "kind": "int",
+              "intType": {
+                "signedness": "signed",
+                "rank": "int",
+                "isPlainChar": false
+              }
+            },
+            "init": {
+              "k": "intLit",
+              "ty": {
+                "signedness": "signed",
+                "rank": "int",
+                "isPlainChar": false
+              },
+              "v": "1"
+            },
+            "isConst": false
+          },
+          {
+            "k": "return",
+            "val": {
+              "k": "binOp",
+              "op": "add",
+              "ty": {
+                "signedness": "signed",
+                "rank": "int",
+                "isPlainChar": false
+              },
+              "e1": {
+                "k": "store",
+                "ty": {
+                  "kind": "int",
+                  "intType": {
+                    "signedness": "signed",
+                    "rank": "int",
+                    "isPlainChar": false
+                  }
+                },
+                "addr": {
+                  "k": "varAddr",
+                  "decl": 10
+                },
+                "val": {
+                  "k": "intLit",
+                  "ty": {
+                    "signedness": "signed",
+                    "rank": "int",
+                    "isPlainChar": false
+                  },
+                  "v": "2"
+                }
+              },
+              "e2": {
+                "k": "load",
+                "ty": {
+                  "kind": "int",
+                  "intType": {
+                    "signedness": "signed",
+                    "rank": "int",
+                    "isPlainChar": false
+                  }
+                },
+                "addr": {
+                  "k": "varAddr",
+                  "decl": 10
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

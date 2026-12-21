@@ -1,0 +1,228 @@
+{
+  "schema": 2,
+  "target": "x86_64-linux-gnu",
+  "tags": [],
+  "globals": [],
+  "funs": [
+    {
+      "id": 0,
+      "name": "abs_diff",
+      "retTy": {
+        "kind": "int",
+        "intType": {
+          "signedness": "signed",
+          "rank": "int",
+          "isPlainChar": false
+        }
+      },
+      "params": [
+        {
+          "declId": 1,
+          "name": "a",
+          "ty": {
+            "kind": "int",
+            "intType": {
+              "signedness": "signed",
+              "rank": "int",
+              "isPlainChar": false
+            }
+          }
+        },
+        {
+          "declId": 2,
+          "name": "b",
+          "ty": {
+            "kind": "int",
+            "intType": {
+              "signedness": "signed",
+              "rank": "int",
+              "isPlainChar": false
+            }
+          }
+        }
+      ],
+      "body": {
+        "k": "block",
+        "scopeId": 1,
+        "stmts": [
+          {
+            "k": "if",
+            "cond": {
+              "k": "binOp",
+              "op": "ge",
+              "ty": {
+                "signedness": "signed",
+                "rank": "int",
+                "isPlainChar": false
+              },
+              "e1": {
+                "k": "load",
+                "ty": {
+                  "kind": "int",
+                  "intType": {
+                    "signedness": "signed",
+                    "rank": "int",
+                    "isPlainChar": false
+                  }
+                },
+                "addr": {
+                  "k": "varAddr",
+                  "decl": 1
+                }
+              },
+              "e2": {
+                "k": "load",
+                "ty": {
+                  "kind": "int",
+                  "intType": {
+                    "signedness": "signed",
+                    "rank": "int",
+                    "isPlainChar": false
+                  }
+                },
+                "addr": {
+                  "k": "varAddr",
+                  "decl": 2
+                }
+              }
+            },
+            "then": {
+              "k": "return",
+              "val": {
+                "k": "binOp",
+                "op": "sub",
+                "ty": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                },
+                "e1": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "int",
+                    "intType": {
+                      "signedness": "signed",
+                      "rank": "int",
+                      "isPlainChar": false
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 1
+                  }
+                },
+                "e2": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "int",
+                    "intType": {
+                      "signedness": "signed",
+                      "rank": "int",
+                      "isPlainChar": false
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 2
+                  }
+                }
+              }
+            },
+            "else": {
+              "k": "return",
+              "val": {
+                "k": "binOp",
+                "op": "sub",
+                "ty": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                },
+                "e1": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "int",
+                    "intType": {
+                      "signedness": "signed",
+                      "rank": "int",
+                      "isPlainChar": false
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 2
+                  }
+                },
+                "e2": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "int",
+                    "intType": {
+                      "signedness": "signed",
+                      "rank": "int",
+                      "isPlainChar": false
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 1
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": 1,
+      "name": "main",
+      "retTy": {
+        "kind": "int",
+        "intType": {
+          "signedness": "signed",
+          "rank": "int",
+          "isPlainChar": false
+        }
+      },
+      "params": [],
+      "body": {
+        "k": "block",
+        "scopeId": 2,
+        "stmts": [
+          {
+            "k": "return",
+            "val": {
+              "k": "call",
+              "fn": {
+                "k": "funRef",
+                "name": "abs_diff"
+              },
+              "args": [
+                {
+                  "k": "intLit",
+                  "ty": {
+                    "signedness": "signed",
+                    "rank": "int",
+                    "isPlainChar": false
+                  },
+                  "v": "10"
+                },
+                {
+                  "k": "intLit",
+                  "ty": {
+                    "signedness": "signed",
+                    "rank": "int",
+                    "isPlainChar": false
+                  },
+                  "v": "27"
+                }
+              ],
+              "sig": null
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,168 @@
+{"target": "x86_64-linux-gnu",
+ "tags":
+ [{"name": "Pair",
+   "isUnion": false,
+   "id": 0,
+   "fields":
+   [{"ty":
+     {"kind": "int",
+      "intType": {"signedness": "signed", "rank": "char", "isPlainChar": true}},
+     "name": "a"},
+    {"ty":
+     {"kind": "int",
+      "intType": {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+     "name": "b"}]}],
+ "schema": 2,
+ "globals": [],
+ "funs":
+ [{"retTy":
+   {"kind": "int",
+    "intType": {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+   "params": [],
+   "name": "pair_alloc",
+   "id": 0,
+   "body":
+   {"stmts":
+    [{"ty":
+      {"qual": {"volatile": false, "restrict": false, "const": false},
+       "pointee": {"tag": "Pair", "kind": "struct"},
+       "kind": "ptr"},
+      "name": "p",
+      "k": "decl",
+      "init":
+      {"sz": 8,
+       "plan": {"tag": "Pair", "kind": "struct"},
+       "k": "malloc",
+       "al": 4},
+      "declId": 10},
+     {"then":
+      {"val":
+       {"v": "-1",
+        "ty": {"signedness": "signed", "rank": "int", "isPlainChar": false},
+        "k": "intLit"},
+       "k": "return"},
+      "k": "if",
+      "else": null,
+      "cond":
+      {"op": "eq",
+       "k": "ptrCmp",
+       "e2": {"pt": {"tag": "Pair", "kind": "struct"}, "k": "nullLit"},
+       "e1":
+       {"ty":
+        {"qual": {"volatile": false, "restrict": false, "const": false},
+         "pointee": {"tag": "Pair", "kind": "struct"},
+         "kind": "ptr"},
+        "k": "load",
+        "addr": {"k": "varAddr", "decl": 10}}}},
+     {"k": "expr",
+      "e":
+      {"val":
+       {"v": "7",
+        "ty": {"signedness": "signed", "rank": "char", "isPlainChar": true},
+        "k": "intLit"},
+       "ty":
+       {"kind": "int",
+        "intType":
+        {"signedness": "signed", "rank": "char", "isPlainChar": true}},
+       "k": "store",
+       "addr":
+       {"tag": "Pair",
+        "k": "memberShift",
+        "fld": "a",
+        "base":
+        {"ty":
+         {"qual": {"volatile": false, "restrict": false, "const": false},
+          "pointee": {"tag": "Pair", "kind": "struct"},
+          "kind": "ptr"},
+         "k": "load",
+         "addr": {"k": "varAddr", "decl": 10}}}}},
+     {"k": "expr",
+      "e":
+      {"val":
+       {"v": "35",
+        "ty": {"signedness": "signed", "rank": "int", "isPlainChar": false},
+        "k": "intLit"},
+       "ty":
+       {"kind": "int",
+        "intType":
+        {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+       "k": "store",
+       "addr":
+       {"tag": "Pair",
+        "k": "memberShift",
+        "fld": "b",
+        "base":
+        {"ty":
+         {"qual": {"volatile": false, "restrict": false, "const": false},
+          "pointee": {"tag": "Pair", "kind": "struct"},
+          "kind": "ptr"},
+         "k": "load",
+         "addr": {"k": "varAddr", "decl": 10}}}}},
+     {"ty":
+      {"kind": "int",
+       "intType":
+       {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+      "name": "r",
+      "k": "decl",
+      "init":
+      {"ty": {"signedness": "signed", "rank": "int", "isPlainChar": false},
+       "op": "add",
+       "k": "binOp",
+       "e2":
+       {"ty":
+        {"kind": "int",
+         "intType":
+         {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+        "k": "load",
+        "addr":
+        {"tag": "Pair",
+         "k": "memberShift",
+         "fld": "b",
+         "base":
+         {"ty":
+          {"qual": {"volatile": false, "restrict": false, "const": false},
+           "pointee": {"tag": "Pair", "kind": "struct"},
+           "kind": "ptr"},
+          "k": "load",
+          "addr": {"k": "varAddr", "decl": 10}}}},
+       "e1":
+       {"k": "castInt",
+        "e":
+        {"ty":
+         {"kind": "int",
+          "intType":
+          {"signedness": "signed", "rank": "char", "isPlainChar": true}},
+         "k": "load",
+         "addr":
+         {"tag": "Pair",
+          "k": "memberShift",
+          "fld": "a",
+          "base":
+          {"ty":
+           {"qual": {"volatile": false, "restrict": false, "const": false},
+            "pointee": {"tag": "Pair", "kind": "struct"},
+            "kind": "ptr"},
+           "k": "load",
+           "addr": {"k": "varAddr", "decl": 10}}}},
+        "dst": {"signedness": "signed", "rank": "int", "isPlainChar": false}}},
+      "declId": 11},
+     {"k": "expr",
+      "e":
+      {"p":
+       {"ty":
+        {"qual": {"volatile": false, "restrict": false, "const": false},
+         "pointee": {"tag": "Pair", "kind": "struct"},
+         "kind": "ptr"},
+        "k": "load",
+        "addr": {"k": "varAddr", "decl": 10}},
+       "k": "free"}},
+     {"val":
+      {"ty":
+       {"kind": "int",
+        "intType":
+        {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+       "k": "load",
+       "addr": {"k": "varAddr", "decl": 11}},
+      "k": "return"}],
+    "scopeId": 1,
+    "k": "block"}}]}

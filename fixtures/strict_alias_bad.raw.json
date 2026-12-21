@@ -1,0 +1,40 @@
+{"target": "x86_64-linux-gnu",
+ "tags": [],
+ "schema": 2,
+ "globals": [],
+ "funs":
+ [{"retTy":
+   {"kind": "int",
+    "intType": {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+   "params": [],
+   "name": "strict_alias_bad",
+   "id": 0,
+   "body":
+   {"stmts":
+    [{"ty":
+      {"kind": "int",
+       "intType":
+       {"signedness": "signed", "rank": "long", "isPlainChar": false}},
+      "name": "x",
+      "k": "decl",
+      "init":
+      {"v": "42",
+       "ty": {"signedness": "signed", "rank": "long", "isPlainChar": false},
+       "k": "intLit"},
+      "declId": 10},
+     {"val":
+      {"ty":
+       {"kind": "int",
+        "intType":
+        {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+       "k": "load",
+       "addr":
+       {"k": "castPtr",
+        "e": {"k": "varAddr", "decl": 10},
+        "dst":
+        {"kind": "int",
+         "intType":
+         {"signedness": "signed", "rank": "int", "isPlainChar": false}}}},
+      "k": "return"}],
+    "scopeId": 1,
+    "k": "block"}}]}

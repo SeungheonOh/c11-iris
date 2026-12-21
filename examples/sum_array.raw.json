@@ -1,0 +1,477 @@
+{
+  "schema": 2,
+  "target": "x86_64-linux-gnu",
+  "tags": [],
+  "globals": [],
+  "funs": [
+    {
+      "id": 0,
+      "name": "sum_array",
+      "retTy": {
+        "kind": "int",
+        "intType": {
+          "signedness": "signed",
+          "rank": "int",
+          "isPlainChar": false
+        }
+      },
+      "params": [],
+      "body": {
+        "k": "block",
+        "scopeId": 1,
+        "stmts": [
+          {
+            "k": "decl",
+            "declId": 10,
+            "name": "a",
+            "ty": {
+              "kind": "array",
+              "elem": {
+                "kind": "int",
+                "intType": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                }
+              },
+              "len": 4
+            },
+            "init": null,
+            "isConst": false
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "int",
+                "intType": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                }
+              },
+              "addr": {
+                "k": "arrayShift",
+                "base": {
+                  "k": "arrayDecay",
+                  "e": {
+                    "k": "varAddr",
+                    "decl": 10
+                  }
+                },
+                "idx": {
+                  "k": "intLit",
+                  "ty": {
+                    "signedness": "signed",
+                    "rank": "int",
+                    "isPlainChar": false
+                  },
+                  "v": "0"
+                }
+              },
+              "val": {
+                "k": "intLit",
+                "ty": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                },
+                "v": "10"
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "int",
+                "intType": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                }
+              },
+              "addr": {
+                "k": "arrayShift",
+                "base": {
+                  "k": "arrayDecay",
+                  "e": {
+                    "k": "varAddr",
+                    "decl": 10
+                  }
+                },
+                "idx": {
+                  "k": "intLit",
+                  "ty": {
+                    "signedness": "signed",
+                    "rank": "int",
+                    "isPlainChar": false
+                  },
+                  "v": "1"
+                }
+              },
+              "val": {
+                "k": "intLit",
+                "ty": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                },
+                "v": "20"
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "int",
+                "intType": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                }
+              },
+              "addr": {
+                "k": "arrayShift",
+                "base": {
+                  "k": "arrayDecay",
+                  "e": {
+                    "k": "varAddr",
+                    "decl": 10
+                  }
+                },
+                "idx": {
+                  "k": "intLit",
+                  "ty": {
+                    "signedness": "signed",
+                    "rank": "int",
+                    "isPlainChar": false
+                  },
+                  "v": "2"
+                }
+              },
+              "val": {
+                "k": "intLit",
+                "ty": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                },
+                "v": "30"
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "int",
+                "intType": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                }
+              },
+              "addr": {
+                "k": "arrayShift",
+                "base": {
+                  "k": "arrayDecay",
+                  "e": {
+                    "k": "varAddr",
+                    "decl": 10
+                  }
+                },
+                "idx": {
+                  "k": "intLit",
+                  "ty": {
+                    "signedness": "signed",
+                    "rank": "int",
+                    "isPlainChar": false
+                  },
+                  "v": "3"
+                }
+              },
+              "val": {
+                "k": "intLit",
+                "ty": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                },
+                "v": "40"
+              }
+            }
+          },
+          {
+            "k": "decl",
+            "declId": 11,
+            "name": "total",
+            "ty": {
+              "kind": "int",
+              "intType": {
+                "signedness": "signed",
+                "rank": "int",
+                "isPlainChar": false
+              }
+            },
+            "init": {
+              "k": "intLit",
+              "ty": {
+                "signedness": "signed",
+                "rank": "int",
+                "isPlainChar": false
+              },
+              "v": "0"
+            },
+            "isConst": false
+          },
+          {
+            "k": "for",
+            "init": {
+              "k": "decl",
+              "declId": 12,
+              "name": "i",
+              "ty": {
+                "kind": "int",
+                "intType": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                }
+              },
+              "init": {
+                "k": "intLit",
+                "ty": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                },
+                "v": "0"
+              },
+              "isConst": false
+            },
+            "cond": {
+              "k": "binOp",
+              "op": "lt",
+              "ty": {
+                "signedness": "signed",
+                "rank": "int",
+                "isPlainChar": false
+              },
+              "e1": {
+                "k": "load",
+                "ty": {
+                  "kind": "int",
+                  "intType": {
+                    "signedness": "signed",
+                    "rank": "int",
+                    "isPlainChar": false
+                  }
+                },
+                "addr": {
+                  "k": "varAddr",
+                  "decl": 12
+                }
+              },
+              "e2": {
+                "k": "intLit",
+                "ty": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                },
+                "v": "4"
+              }
+            },
+            "step": {
+              "k": "store",
+              "ty": {
+                "kind": "int",
+                "intType": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                }
+              },
+              "addr": {
+                "k": "varAddr",
+                "decl": 12
+              },
+              "val": {
+                "k": "binOp",
+                "op": "add",
+                "ty": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                },
+                "e1": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "int",
+                    "intType": {
+                      "signedness": "signed",
+                      "rank": "int",
+                      "isPlainChar": false
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 12
+                  }
+                },
+                "e2": {
+                  "k": "intLit",
+                  "ty": {
+                    "signedness": "signed",
+                    "rank": "int",
+                    "isPlainChar": false
+                  },
+                  "v": "1"
+                }
+              }
+            },
+            "body": {
+              "k": "block",
+              "scopeId": 2,
+              "stmts": [
+                {
+                  "k": "expr",
+                  "e": {
+                    "k": "store",
+                    "ty": {
+                      "kind": "int",
+                      "intType": {
+                        "signedness": "signed",
+                        "rank": "int",
+                        "isPlainChar": false
+                      }
+                    },
+                    "addr": {
+                      "k": "varAddr",
+                      "decl": 11
+                    },
+                    "val": {
+                      "k": "binOp",
+                      "op": "add",
+                      "ty": {
+                        "signedness": "signed",
+                        "rank": "int",
+                        "isPlainChar": false
+                      },
+                      "e1": {
+                        "k": "load",
+                        "ty": {
+                          "kind": "int",
+                          "intType": {
+                            "signedness": "signed",
+                            "rank": "int",
+                            "isPlainChar": false
+                          }
+                        },
+                        "addr": {
+                          "k": "varAddr",
+                          "decl": 11
+                        }
+                      },
+                      "e2": {
+                        "k": "load",
+                        "ty": {
+                          "kind": "int",
+                          "intType": {
+                            "signedness": "signed",
+                            "rank": "int",
+                            "isPlainChar": false
+                          }
+                        },
+                        "addr": {
+                          "k": "arrayShift",
+                          "base": {
+                            "k": "arrayDecay",
+                            "e": {
+                              "k": "varAddr",
+                              "decl": 10
+                            }
+                          },
+                          "idx": {
+                            "k": "load",
+                            "ty": {
+                              "kind": "int",
+                              "intType": {
+                                "signedness": "signed",
+                                "rank": "int",
+                                "isPlainChar": false
+                              }
+                            },
+                            "addr": {
+                              "k": "varAddr",
+                              "decl": 12
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "k": "return",
+            "val": {
+              "k": "load",
+              "ty": {
+                "kind": "int",
+                "intType": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                }
+              },
+              "addr": {
+                "k": "varAddr",
+                "decl": 11
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": 1,
+      "name": "main",
+      "retTy": {
+        "kind": "int",
+        "intType": {
+          "signedness": "signed",
+          "rank": "int",
+          "isPlainChar": false
+        }
+      },
+      "params": [],
+      "body": {
+        "k": "block",
+        "scopeId": 3,
+        "stmts": [
+          {
+            "k": "return",
+            "val": {
+              "k": "call",
+              "fn": {
+                "k": "funRef",
+                "name": "sum_array"
+              },
+              "args": [],
+              "sig": null
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

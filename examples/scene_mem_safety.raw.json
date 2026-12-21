@@ -1,0 +1,3862 @@
+{
+  "schema": 2,
+  "target": "x86_64-linux-gnu",
+  "tags": [
+    {
+      "id": 0,
+      "name": "Node",
+      "isUnion": false,
+      "fields": [
+        {
+          "name": "id",
+          "ty": {
+            "kind": "int",
+            "intType": {
+              "signedness": "signed",
+              "rank": "int",
+              "isPlainChar": false
+            }
+          },
+          "isConst": false
+        },
+        {
+          "name": "references",
+          "ty": {
+            "kind": "int",
+            "intType": {
+              "signedness": "signed",
+              "rank": "int",
+              "isPlainChar": false
+            }
+          },
+          "isConst": false
+        },
+        {
+          "name": "state",
+          "ty": {
+            "kind": "int",
+            "intType": {
+              "signedness": "signed",
+              "rank": "int",
+              "isPlainChar": false
+            }
+          },
+          "isConst": false
+        },
+        {
+          "name": "active",
+          "ty": {
+            "kind": "int",
+            "intType": {
+              "signedness": "signed",
+              "rank": "int",
+              "isPlainChar": false
+            }
+          },
+          "isConst": false
+        },
+        {
+          "name": "parent",
+          "ty": {
+            "kind": "ptr",
+            "qual": {
+              "const": false,
+              "volatile": false,
+              "restrict": false
+            },
+            "pointee": {
+              "kind": "struct",
+              "tag": "Node"
+            }
+          },
+          "isConst": false
+        },
+        {
+          "name": "first_child",
+          "ty": {
+            "kind": "ptr",
+            "qual": {
+              "const": false,
+              "volatile": false,
+              "restrict": false
+            },
+            "pointee": {
+              "kind": "struct",
+              "tag": "Node"
+            }
+          },
+          "isConst": false
+        },
+        {
+          "name": "last_child",
+          "ty": {
+            "kind": "ptr",
+            "qual": {
+              "const": false,
+              "volatile": false,
+              "restrict": false
+            },
+            "pointee": {
+              "kind": "struct",
+              "tag": "Node"
+            }
+          },
+          "isConst": false
+        },
+        {
+          "name": "previous",
+          "ty": {
+            "kind": "ptr",
+            "qual": {
+              "const": false,
+              "volatile": false,
+              "restrict": false
+            },
+            "pointee": {
+              "kind": "struct",
+              "tag": "Node"
+            }
+          },
+          "isConst": false
+        },
+        {
+          "name": "next",
+          "ty": {
+            "kind": "ptr",
+            "qual": {
+              "const": false,
+              "volatile": false,
+              "restrict": false
+            },
+            "pointee": {
+              "kind": "struct",
+              "tag": "Node"
+            }
+          },
+          "isConst": false
+        }
+      ]
+    },
+    {
+      "id": 1,
+      "name": "Scene",
+      "isUnion": false,
+      "fields": [
+        {
+          "name": "root",
+          "ty": {
+            "kind": "struct",
+            "tag": "Node"
+          },
+          "isConst": false
+        }
+      ]
+    }
+  ],
+  "globals": [],
+  "funs": [
+    {
+      "id": 0,
+      "name": "scene_init",
+      "retTy": {
+        "kind": "void"
+      },
+      "params": [
+        {
+          "declId": 1,
+          "name": "s",
+          "ty": {
+            "kind": "ptr",
+            "qual": {
+              "const": false,
+              "volatile": false,
+              "restrict": false
+            },
+            "pointee": {
+              "kind": "struct",
+              "tag": "Scene"
+            }
+          },
+          "isConst": false
+        }
+      ],
+      "body": {
+        "k": "block",
+        "scopeId": 1,
+        "stmts": [
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "int",
+                "intType": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "memberShift",
+                  "base": {
+                    "k": "load",
+                    "ty": {
+                      "kind": "ptr",
+                      "qual": {
+                        "const": false,
+                        "volatile": false,
+                        "restrict": false
+                      },
+                      "pointee": {
+                        "kind": "struct",
+                        "tag": "Scene"
+                      }
+                    },
+                    "addr": {
+                      "k": "varAddr",
+                      "decl": 1
+                    }
+                  },
+                  "tag": "Scene",
+                  "fld": "root"
+                },
+                "tag": "Node",
+                "fld": "id"
+              },
+              "val": {
+                "k": "intLit",
+                "ty": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                },
+                "v": "0"
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "int",
+                "intType": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "memberShift",
+                  "base": {
+                    "k": "load",
+                    "ty": {
+                      "kind": "ptr",
+                      "qual": {
+                        "const": false,
+                        "volatile": false,
+                        "restrict": false
+                      },
+                      "pointee": {
+                        "kind": "struct",
+                        "tag": "Scene"
+                      }
+                    },
+                    "addr": {
+                      "k": "varAddr",
+                      "decl": 1
+                    }
+                  },
+                  "tag": "Scene",
+                  "fld": "root"
+                },
+                "tag": "Node",
+                "fld": "references"
+              },
+              "val": {
+                "k": "intLit",
+                "ty": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                },
+                "v": "1"
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "int",
+                "intType": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "memberShift",
+                  "base": {
+                    "k": "load",
+                    "ty": {
+                      "kind": "ptr",
+                      "qual": {
+                        "const": false,
+                        "volatile": false,
+                        "restrict": false
+                      },
+                      "pointee": {
+                        "kind": "struct",
+                        "tag": "Scene"
+                      }
+                    },
+                    "addr": {
+                      "k": "varAddr",
+                      "decl": 1
+                    }
+                  },
+                  "tag": "Scene",
+                  "fld": "root"
+                },
+                "tag": "Node",
+                "fld": "state"
+              },
+              "val": {
+                "k": "intLit",
+                "ty": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                },
+                "v": "0"
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "int",
+                "intType": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "memberShift",
+                  "base": {
+                    "k": "load",
+                    "ty": {
+                      "kind": "ptr",
+                      "qual": {
+                        "const": false,
+                        "volatile": false,
+                        "restrict": false
+                      },
+                      "pointee": {
+                        "kind": "struct",
+                        "tag": "Scene"
+                      }
+                    },
+                    "addr": {
+                      "k": "varAddr",
+                      "decl": 1
+                    }
+                  },
+                  "tag": "Scene",
+                  "fld": "root"
+                },
+                "tag": "Node",
+                "fld": "active"
+              },
+              "val": {
+                "k": "intLit",
+                "ty": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                },
+                "v": "0"
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "ptr",
+                "qual": {
+                  "const": false,
+                  "volatile": false,
+                  "restrict": false
+                },
+                "pointee": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "memberShift",
+                  "base": {
+                    "k": "load",
+                    "ty": {
+                      "kind": "ptr",
+                      "qual": {
+                        "const": false,
+                        "volatile": false,
+                        "restrict": false
+                      },
+                      "pointee": {
+                        "kind": "struct",
+                        "tag": "Scene"
+                      }
+                    },
+                    "addr": {
+                      "k": "varAddr",
+                      "decl": 1
+                    }
+                  },
+                  "tag": "Scene",
+                  "fld": "root"
+                },
+                "tag": "Node",
+                "fld": "parent"
+              },
+              "val": {
+                "k": "nullLit",
+                "pt": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "ptr",
+                "qual": {
+                  "const": false,
+                  "volatile": false,
+                  "restrict": false
+                },
+                "pointee": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "memberShift",
+                  "base": {
+                    "k": "load",
+                    "ty": {
+                      "kind": "ptr",
+                      "qual": {
+                        "const": false,
+                        "volatile": false,
+                        "restrict": false
+                      },
+                      "pointee": {
+                        "kind": "struct",
+                        "tag": "Scene"
+                      }
+                    },
+                    "addr": {
+                      "k": "varAddr",
+                      "decl": 1
+                    }
+                  },
+                  "tag": "Scene",
+                  "fld": "root"
+                },
+                "tag": "Node",
+                "fld": "first_child"
+              },
+              "val": {
+                "k": "nullLit",
+                "pt": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "ptr",
+                "qual": {
+                  "const": false,
+                  "volatile": false,
+                  "restrict": false
+                },
+                "pointee": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "memberShift",
+                  "base": {
+                    "k": "load",
+                    "ty": {
+                      "kind": "ptr",
+                      "qual": {
+                        "const": false,
+                        "volatile": false,
+                        "restrict": false
+                      },
+                      "pointee": {
+                        "kind": "struct",
+                        "tag": "Scene"
+                      }
+                    },
+                    "addr": {
+                      "k": "varAddr",
+                      "decl": 1
+                    }
+                  },
+                  "tag": "Scene",
+                  "fld": "root"
+                },
+                "tag": "Node",
+                "fld": "last_child"
+              },
+              "val": {
+                "k": "nullLit",
+                "pt": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "ptr",
+                "qual": {
+                  "const": false,
+                  "volatile": false,
+                  "restrict": false
+                },
+                "pointee": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "memberShift",
+                  "base": {
+                    "k": "load",
+                    "ty": {
+                      "kind": "ptr",
+                      "qual": {
+                        "const": false,
+                        "volatile": false,
+                        "restrict": false
+                      },
+                      "pointee": {
+                        "kind": "struct",
+                        "tag": "Scene"
+                      }
+                    },
+                    "addr": {
+                      "k": "varAddr",
+                      "decl": 1
+                    }
+                  },
+                  "tag": "Scene",
+                  "fld": "root"
+                },
+                "tag": "Node",
+                "fld": "previous"
+              },
+              "val": {
+                "k": "nullLit",
+                "pt": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "ptr",
+                "qual": {
+                  "const": false,
+                  "volatile": false,
+                  "restrict": false
+                },
+                "pointee": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "memberShift",
+                  "base": {
+                    "k": "load",
+                    "ty": {
+                      "kind": "ptr",
+                      "qual": {
+                        "const": false,
+                        "volatile": false,
+                        "restrict": false
+                      },
+                      "pointee": {
+                        "kind": "struct",
+                        "tag": "Scene"
+                      }
+                    },
+                    "addr": {
+                      "k": "varAddr",
+                      "decl": 1
+                    }
+                  },
+                  "tag": "Scene",
+                  "fld": "root"
+                },
+                "tag": "Node",
+                "fld": "next"
+              },
+              "val": {
+                "k": "nullLit",
+                "pt": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": 1,
+      "name": "node_new",
+      "retTy": {
+        "kind": "ptr",
+        "qual": {
+          "const": false,
+          "volatile": false,
+          "restrict": false
+        },
+        "pointee": {
+          "kind": "struct",
+          "tag": "Node"
+        }
+      },
+      "params": [
+        {
+          "declId": 1,
+          "name": "id",
+          "ty": {
+            "kind": "int",
+            "intType": {
+              "signedness": "signed",
+              "rank": "int",
+              "isPlainChar": false
+            }
+          },
+          "isConst": false
+        }
+      ],
+      "body": {
+        "k": "block",
+        "scopeId": 1,
+        "stmts": [
+          {
+            "k": "decl",
+            "declId": 10,
+            "name": "n",
+            "ty": {
+              "kind": "ptr",
+              "qual": {
+                "const": false,
+                "volatile": false,
+                "restrict": false
+              },
+              "pointee": {
+                "kind": "struct",
+                "tag": "Node"
+              }
+            },
+            "init": {
+              "k": "castPtr",
+              "dst": {
+                "kind": "struct",
+                "tag": "Node"
+              },
+              "e": {
+                "k": "malloc",
+                "plan": {
+                  "kind": "struct",
+                  "tag": "Node"
+                },
+                "sz": 56,
+                "al": 8
+              }
+            },
+            "isConst": false
+          },
+          {
+            "k": "if",
+            "cond": {
+              "k": "ptrCmp",
+              "op": "eq",
+              "e1": {
+                "k": "load",
+                "ty": {
+                  "kind": "ptr",
+                  "qual": {
+                    "const": false,
+                    "volatile": false,
+                    "restrict": false
+                  },
+                  "pointee": {
+                    "kind": "struct",
+                    "tag": "Node"
+                  }
+                },
+                "addr": {
+                  "k": "varAddr",
+                  "decl": 10
+                }
+              },
+              "e2": {
+                "k": "nullLit",
+                "pt": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              }
+            },
+            "then": {
+              "k": "return",
+              "val": {
+                "k": "nullLit",
+                "pt": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              }
+            },
+            "else": null
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "int",
+                "intType": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 10
+                  }
+                },
+                "tag": "Node",
+                "fld": "id"
+              },
+              "val": {
+                "k": "load",
+                "ty": {
+                  "kind": "int",
+                  "intType": {
+                    "signedness": "signed",
+                    "rank": "int",
+                    "isPlainChar": false
+                  }
+                },
+                "addr": {
+                  "k": "varAddr",
+                  "decl": 1
+                }
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "int",
+                "intType": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 10
+                  }
+                },
+                "tag": "Node",
+                "fld": "references"
+              },
+              "val": {
+                "k": "intLit",
+                "ty": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                },
+                "v": "1"
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "int",
+                "intType": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 10
+                  }
+                },
+                "tag": "Node",
+                "fld": "state"
+              },
+              "val": {
+                "k": "intLit",
+                "ty": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                },
+                "v": "0"
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "int",
+                "intType": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 10
+                  }
+                },
+                "tag": "Node",
+                "fld": "active"
+              },
+              "val": {
+                "k": "intLit",
+                "ty": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                },
+                "v": "0"
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "ptr",
+                "qual": {
+                  "const": false,
+                  "volatile": false,
+                  "restrict": false
+                },
+                "pointee": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 10
+                  }
+                },
+                "tag": "Node",
+                "fld": "parent"
+              },
+              "val": {
+                "k": "nullLit",
+                "pt": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "ptr",
+                "qual": {
+                  "const": false,
+                  "volatile": false,
+                  "restrict": false
+                },
+                "pointee": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 10
+                  }
+                },
+                "tag": "Node",
+                "fld": "first_child"
+              },
+              "val": {
+                "k": "nullLit",
+                "pt": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "ptr",
+                "qual": {
+                  "const": false,
+                  "volatile": false,
+                  "restrict": false
+                },
+                "pointee": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 10
+                  }
+                },
+                "tag": "Node",
+                "fld": "last_child"
+              },
+              "val": {
+                "k": "nullLit",
+                "pt": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "ptr",
+                "qual": {
+                  "const": false,
+                  "volatile": false,
+                  "restrict": false
+                },
+                "pointee": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 10
+                  }
+                },
+                "tag": "Node",
+                "fld": "previous"
+              },
+              "val": {
+                "k": "nullLit",
+                "pt": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "ptr",
+                "qual": {
+                  "const": false,
+                  "volatile": false,
+                  "restrict": false
+                },
+                "pointee": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 10
+                  }
+                },
+                "tag": "Node",
+                "fld": "next"
+              },
+              "val": {
+                "k": "nullLit",
+                "pt": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              }
+            }
+          },
+          {
+            "k": "return",
+            "val": {
+              "k": "load",
+              "ty": {
+                "kind": "ptr",
+                "qual": {
+                  "const": false,
+                  "volatile": false,
+                  "restrict": false
+                },
+                "pointee": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              },
+              "addr": {
+                "k": "varAddr",
+                "decl": 10
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "name": "node_ref",
+      "retTy": {
+        "kind": "void"
+      },
+      "params": [
+        {
+          "declId": 1,
+          "name": "n",
+          "ty": {
+            "kind": "ptr",
+            "qual": {
+              "const": false,
+              "volatile": false,
+              "restrict": false
+            },
+            "pointee": {
+              "kind": "struct",
+              "tag": "Node"
+            }
+          },
+          "isConst": false
+        }
+      ],
+      "body": {
+        "k": "block",
+        "scopeId": 1,
+        "stmts": [
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "int",
+                "intType": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 1
+                  }
+                },
+                "tag": "Node",
+                "fld": "references"
+              },
+              "val": {
+                "k": "binOp",
+                "op": "add",
+                "ty": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                },
+                "e1": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "int",
+                    "intType": {
+                      "signedness": "signed",
+                      "rank": "int",
+                      "isPlainChar": false
+                    }
+                  },
+                  "addr": {
+                    "k": "memberShift",
+                    "base": {
+                      "k": "load",
+                      "ty": {
+                        "kind": "ptr",
+                        "qual": {
+                          "const": false,
+                          "volatile": false,
+                          "restrict": false
+                        },
+                        "pointee": {
+                          "kind": "struct",
+                          "tag": "Node"
+                        }
+                      },
+                      "addr": {
+                        "k": "varAddr",
+                        "decl": 1
+                      }
+                    },
+                    "tag": "Node",
+                    "fld": "references"
+                  }
+                },
+                "e2": {
+                  "k": "intLit",
+                  "ty": {
+                    "signedness": "signed",
+                    "rank": "int",
+                    "isPlainChar": false
+                  },
+                  "v": "1"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "name": "node_unref",
+      "retTy": {
+        "kind": "void"
+      },
+      "params": [
+        {
+          "declId": 1,
+          "name": "n",
+          "ty": {
+            "kind": "ptr",
+            "qual": {
+              "const": false,
+              "volatile": false,
+              "restrict": false
+            },
+            "pointee": {
+              "kind": "struct",
+              "tag": "Node"
+            }
+          },
+          "isConst": false
+        }
+      ],
+      "body": {
+        "k": "block",
+        "scopeId": 1,
+        "stmts": [
+          {
+            "k": "decl",
+            "declId": 10,
+            "name": "r",
+            "ty": {
+              "kind": "int",
+              "intType": {
+                "signedness": "signed",
+                "rank": "int",
+                "isPlainChar": false
+              }
+            },
+            "init": {
+              "k": "binOp",
+              "op": "sub",
+              "ty": {
+                "signedness": "signed",
+                "rank": "int",
+                "isPlainChar": false
+              },
+              "e1": {
+                "k": "load",
+                "ty": {
+                  "kind": "int",
+                  "intType": {
+                    "signedness": "signed",
+                    "rank": "int",
+                    "isPlainChar": false
+                  }
+                },
+                "addr": {
+                  "k": "memberShift",
+                  "base": {
+                    "k": "load",
+                    "ty": {
+                      "kind": "ptr",
+                      "qual": {
+                        "const": false,
+                        "volatile": false,
+                        "restrict": false
+                      },
+                      "pointee": {
+                        "kind": "struct",
+                        "tag": "Node"
+                      }
+                    },
+                    "addr": {
+                      "k": "varAddr",
+                      "decl": 1
+                    }
+                  },
+                  "tag": "Node",
+                  "fld": "references"
+                }
+              },
+              "e2": {
+                "k": "intLit",
+                "ty": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                },
+                "v": "1"
+              }
+            },
+            "isConst": false
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "int",
+                "intType": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 1
+                  }
+                },
+                "tag": "Node",
+                "fld": "references"
+              },
+              "val": {
+                "k": "load",
+                "ty": {
+                  "kind": "int",
+                  "intType": {
+                    "signedness": "signed",
+                    "rank": "int",
+                    "isPlainChar": false
+                  }
+                },
+                "addr": {
+                  "k": "varAddr",
+                  "decl": 10
+                }
+              }
+            }
+          },
+          {
+            "k": "if",
+            "cond": {
+              "k": "binOp",
+              "op": "eq",
+              "ty": {
+                "signedness": "signed",
+                "rank": "int",
+                "isPlainChar": false
+              },
+              "e1": {
+                "k": "load",
+                "ty": {
+                  "kind": "int",
+                  "intType": {
+                    "signedness": "signed",
+                    "rank": "int",
+                    "isPlainChar": false
+                  }
+                },
+                "addr": {
+                  "k": "varAddr",
+                  "decl": 10
+                }
+              },
+              "e2": {
+                "k": "intLit",
+                "ty": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                },
+                "v": "0"
+              }
+            },
+            "then": {
+              "k": "expr",
+              "e": {
+                "k": "free",
+                "p": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 1
+                  }
+                }
+              }
+            },
+            "else": null
+          }
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "name": "attach_last",
+      "retTy": {
+        "kind": "void"
+      },
+      "params": [
+        {
+          "declId": 1,
+          "name": "parent",
+          "ty": {
+            "kind": "ptr",
+            "qual": {
+              "const": false,
+              "volatile": false,
+              "restrict": false
+            },
+            "pointee": {
+              "kind": "struct",
+              "tag": "Node"
+            }
+          },
+          "isConst": false
+        },
+        {
+          "declId": 2,
+          "name": "n",
+          "ty": {
+            "kind": "ptr",
+            "qual": {
+              "const": false,
+              "volatile": false,
+              "restrict": false
+            },
+            "pointee": {
+              "kind": "struct",
+              "tag": "Node"
+            }
+          },
+          "isConst": false
+        }
+      ],
+      "body": {
+        "k": "block",
+        "scopeId": 1,
+        "stmts": [
+          {
+            "k": "decl",
+            "declId": 10,
+            "name": "prev",
+            "ty": {
+              "kind": "ptr",
+              "qual": {
+                "const": false,
+                "volatile": false,
+                "restrict": false
+              },
+              "pointee": {
+                "kind": "struct",
+                "tag": "Node"
+              }
+            },
+            "init": {
+              "k": "load",
+              "ty": {
+                "kind": "ptr",
+                "qual": {
+                  "const": false,
+                  "volatile": false,
+                  "restrict": false
+                },
+                "pointee": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 1
+                  }
+                },
+                "tag": "Node",
+                "fld": "last_child"
+              }
+            },
+            "isConst": false
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "ptr",
+                "qual": {
+                  "const": false,
+                  "volatile": false,
+                  "restrict": false
+                },
+                "pointee": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 2
+                  }
+                },
+                "tag": "Node",
+                "fld": "parent"
+              },
+              "val": {
+                "k": "load",
+                "ty": {
+                  "kind": "ptr",
+                  "qual": {
+                    "const": false,
+                    "volatile": false,
+                    "restrict": false
+                  },
+                  "pointee": {
+                    "kind": "struct",
+                    "tag": "Node"
+                  }
+                },
+                "addr": {
+                  "k": "varAddr",
+                  "decl": 1
+                }
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "ptr",
+                "qual": {
+                  "const": false,
+                  "volatile": false,
+                  "restrict": false
+                },
+                "pointee": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 2
+                  }
+                },
+                "tag": "Node",
+                "fld": "next"
+              },
+              "val": {
+                "k": "nullLit",
+                "pt": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "ptr",
+                "qual": {
+                  "const": false,
+                  "volatile": false,
+                  "restrict": false
+                },
+                "pointee": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 2
+                  }
+                },
+                "tag": "Node",
+                "fld": "previous"
+              },
+              "val": {
+                "k": "load",
+                "ty": {
+                  "kind": "ptr",
+                  "qual": {
+                    "const": false,
+                    "volatile": false,
+                    "restrict": false
+                  },
+                  "pointee": {
+                    "kind": "struct",
+                    "tag": "Node"
+                  }
+                },
+                "addr": {
+                  "k": "varAddr",
+                  "decl": 10
+                }
+              }
+            }
+          },
+          {
+            "k": "if",
+            "cond": {
+              "k": "ptrCmp",
+              "op": "ne",
+              "e1": {
+                "k": "load",
+                "ty": {
+                  "kind": "ptr",
+                  "qual": {
+                    "const": false,
+                    "volatile": false,
+                    "restrict": false
+                  },
+                  "pointee": {
+                    "kind": "struct",
+                    "tag": "Node"
+                  }
+                },
+                "addr": {
+                  "k": "varAddr",
+                  "decl": 10
+                }
+              },
+              "e2": {
+                "k": "nullLit",
+                "pt": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              }
+            },
+            "then": {
+              "k": "expr",
+              "e": {
+                "k": "store",
+                "ty": {
+                  "kind": "ptr",
+                  "qual": {
+                    "const": false,
+                    "volatile": false,
+                    "restrict": false
+                  },
+                  "pointee": {
+                    "kind": "struct",
+                    "tag": "Node"
+                  }
+                },
+                "addr": {
+                  "k": "memberShift",
+                  "base": {
+                    "k": "load",
+                    "ty": {
+                      "kind": "ptr",
+                      "qual": {
+                        "const": false,
+                        "volatile": false,
+                        "restrict": false
+                      },
+                      "pointee": {
+                        "kind": "struct",
+                        "tag": "Node"
+                      }
+                    },
+                    "addr": {
+                      "k": "varAddr",
+                      "decl": 10
+                    }
+                  },
+                  "tag": "Node",
+                  "fld": "next"
+                },
+                "val": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 2
+                  }
+                }
+              }
+            },
+            "else": {
+              "k": "expr",
+              "e": {
+                "k": "store",
+                "ty": {
+                  "kind": "ptr",
+                  "qual": {
+                    "const": false,
+                    "volatile": false,
+                    "restrict": false
+                  },
+                  "pointee": {
+                    "kind": "struct",
+                    "tag": "Node"
+                  }
+                },
+                "addr": {
+                  "k": "memberShift",
+                  "base": {
+                    "k": "load",
+                    "ty": {
+                      "kind": "ptr",
+                      "qual": {
+                        "const": false,
+                        "volatile": false,
+                        "restrict": false
+                      },
+                      "pointee": {
+                        "kind": "struct",
+                        "tag": "Node"
+                      }
+                    },
+                    "addr": {
+                      "k": "varAddr",
+                      "decl": 1
+                    }
+                  },
+                  "tag": "Node",
+                  "fld": "first_child"
+                },
+                "val": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 2
+                  }
+                }
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "ptr",
+                "qual": {
+                  "const": false,
+                  "volatile": false,
+                  "restrict": false
+                },
+                "pointee": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 1
+                  }
+                },
+                "tag": "Node",
+                "fld": "last_child"
+              },
+              "val": {
+                "k": "load",
+                "ty": {
+                  "kind": "ptr",
+                  "qual": {
+                    "const": false,
+                    "volatile": false,
+                    "restrict": false
+                  },
+                  "pointee": {
+                    "kind": "struct",
+                    "tag": "Node"
+                  }
+                },
+                "addr": {
+                  "k": "varAddr",
+                  "decl": 2
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": 5,
+      "name": "detach",
+      "retTy": {
+        "kind": "void"
+      },
+      "params": [
+        {
+          "declId": 1,
+          "name": "n",
+          "ty": {
+            "kind": "ptr",
+            "qual": {
+              "const": false,
+              "volatile": false,
+              "restrict": false
+            },
+            "pointee": {
+              "kind": "struct",
+              "tag": "Node"
+            }
+          },
+          "isConst": false
+        }
+      ],
+      "body": {
+        "k": "block",
+        "scopeId": 1,
+        "stmts": [
+          {
+            "k": "decl",
+            "declId": 10,
+            "name": "parent",
+            "ty": {
+              "kind": "ptr",
+              "qual": {
+                "const": false,
+                "volatile": false,
+                "restrict": false
+              },
+              "pointee": {
+                "kind": "struct",
+                "tag": "Node"
+              }
+            },
+            "init": {
+              "k": "load",
+              "ty": {
+                "kind": "ptr",
+                "qual": {
+                  "const": false,
+                  "volatile": false,
+                  "restrict": false
+                },
+                "pointee": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 1
+                  }
+                },
+                "tag": "Node",
+                "fld": "parent"
+              }
+            },
+            "isConst": false
+          },
+          {
+            "k": "if",
+            "cond": {
+              "k": "ptrCmp",
+              "op": "eq",
+              "e1": {
+                "k": "load",
+                "ty": {
+                  "kind": "ptr",
+                  "qual": {
+                    "const": false,
+                    "volatile": false,
+                    "restrict": false
+                  },
+                  "pointee": {
+                    "kind": "struct",
+                    "tag": "Node"
+                  }
+                },
+                "addr": {
+                  "k": "varAddr",
+                  "decl": 10
+                }
+              },
+              "e2": {
+                "k": "nullLit",
+                "pt": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              }
+            },
+            "then": {
+              "k": "return",
+              "val": null
+            },
+            "else": null
+          },
+          {
+            "k": "decl",
+            "declId": 11,
+            "name": "prev",
+            "ty": {
+              "kind": "ptr",
+              "qual": {
+                "const": false,
+                "volatile": false,
+                "restrict": false
+              },
+              "pointee": {
+                "kind": "struct",
+                "tag": "Node"
+              }
+            },
+            "init": {
+              "k": "load",
+              "ty": {
+                "kind": "ptr",
+                "qual": {
+                  "const": false,
+                  "volatile": false,
+                  "restrict": false
+                },
+                "pointee": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 1
+                  }
+                },
+                "tag": "Node",
+                "fld": "previous"
+              }
+            },
+            "isConst": false
+          },
+          {
+            "k": "decl",
+            "declId": 12,
+            "name": "next",
+            "ty": {
+              "kind": "ptr",
+              "qual": {
+                "const": false,
+                "volatile": false,
+                "restrict": false
+              },
+              "pointee": {
+                "kind": "struct",
+                "tag": "Node"
+              }
+            },
+            "init": {
+              "k": "load",
+              "ty": {
+                "kind": "ptr",
+                "qual": {
+                  "const": false,
+                  "volatile": false,
+                  "restrict": false
+                },
+                "pointee": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 1
+                  }
+                },
+                "tag": "Node",
+                "fld": "next"
+              }
+            },
+            "isConst": false
+          },
+          {
+            "k": "if",
+            "cond": {
+              "k": "ptrCmp",
+              "op": "ne",
+              "e1": {
+                "k": "load",
+                "ty": {
+                  "kind": "ptr",
+                  "qual": {
+                    "const": false,
+                    "volatile": false,
+                    "restrict": false
+                  },
+                  "pointee": {
+                    "kind": "struct",
+                    "tag": "Node"
+                  }
+                },
+                "addr": {
+                  "k": "varAddr",
+                  "decl": 11
+                }
+              },
+              "e2": {
+                "k": "nullLit",
+                "pt": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              }
+            },
+            "then": {
+              "k": "expr",
+              "e": {
+                "k": "store",
+                "ty": {
+                  "kind": "ptr",
+                  "qual": {
+                    "const": false,
+                    "volatile": false,
+                    "restrict": false
+                  },
+                  "pointee": {
+                    "kind": "struct",
+                    "tag": "Node"
+                  }
+                },
+                "addr": {
+                  "k": "memberShift",
+                  "base": {
+                    "k": "load",
+                    "ty": {
+                      "kind": "ptr",
+                      "qual": {
+                        "const": false,
+                        "volatile": false,
+                        "restrict": false
+                      },
+                      "pointee": {
+                        "kind": "struct",
+                        "tag": "Node"
+                      }
+                    },
+                    "addr": {
+                      "k": "varAddr",
+                      "decl": 11
+                    }
+                  },
+                  "tag": "Node",
+                  "fld": "next"
+                },
+                "val": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 12
+                  }
+                }
+              }
+            },
+            "else": {
+              "k": "expr",
+              "e": {
+                "k": "store",
+                "ty": {
+                  "kind": "ptr",
+                  "qual": {
+                    "const": false,
+                    "volatile": false,
+                    "restrict": false
+                  },
+                  "pointee": {
+                    "kind": "struct",
+                    "tag": "Node"
+                  }
+                },
+                "addr": {
+                  "k": "memberShift",
+                  "base": {
+                    "k": "load",
+                    "ty": {
+                      "kind": "ptr",
+                      "qual": {
+                        "const": false,
+                        "volatile": false,
+                        "restrict": false
+                      },
+                      "pointee": {
+                        "kind": "struct",
+                        "tag": "Node"
+                      }
+                    },
+                    "addr": {
+                      "k": "varAddr",
+                      "decl": 10
+                    }
+                  },
+                  "tag": "Node",
+                  "fld": "first_child"
+                },
+                "val": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 12
+                  }
+                }
+              }
+            }
+          },
+          {
+            "k": "if",
+            "cond": {
+              "k": "ptrCmp",
+              "op": "ne",
+              "e1": {
+                "k": "load",
+                "ty": {
+                  "kind": "ptr",
+                  "qual": {
+                    "const": false,
+                    "volatile": false,
+                    "restrict": false
+                  },
+                  "pointee": {
+                    "kind": "struct",
+                    "tag": "Node"
+                  }
+                },
+                "addr": {
+                  "k": "varAddr",
+                  "decl": 12
+                }
+              },
+              "e2": {
+                "k": "nullLit",
+                "pt": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              }
+            },
+            "then": {
+              "k": "expr",
+              "e": {
+                "k": "store",
+                "ty": {
+                  "kind": "ptr",
+                  "qual": {
+                    "const": false,
+                    "volatile": false,
+                    "restrict": false
+                  },
+                  "pointee": {
+                    "kind": "struct",
+                    "tag": "Node"
+                  }
+                },
+                "addr": {
+                  "k": "memberShift",
+                  "base": {
+                    "k": "load",
+                    "ty": {
+                      "kind": "ptr",
+                      "qual": {
+                        "const": false,
+                        "volatile": false,
+                        "restrict": false
+                      },
+                      "pointee": {
+                        "kind": "struct",
+                        "tag": "Node"
+                      }
+                    },
+                    "addr": {
+                      "k": "varAddr",
+                      "decl": 12
+                    }
+                  },
+                  "tag": "Node",
+                  "fld": "previous"
+                },
+                "val": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 11
+                  }
+                }
+              }
+            },
+            "else": {
+              "k": "expr",
+              "e": {
+                "k": "store",
+                "ty": {
+                  "kind": "ptr",
+                  "qual": {
+                    "const": false,
+                    "volatile": false,
+                    "restrict": false
+                  },
+                  "pointee": {
+                    "kind": "struct",
+                    "tag": "Node"
+                  }
+                },
+                "addr": {
+                  "k": "memberShift",
+                  "base": {
+                    "k": "load",
+                    "ty": {
+                      "kind": "ptr",
+                      "qual": {
+                        "const": false,
+                        "volatile": false,
+                        "restrict": false
+                      },
+                      "pointee": {
+                        "kind": "struct",
+                        "tag": "Node"
+                      }
+                    },
+                    "addr": {
+                      "k": "varAddr",
+                      "decl": 10
+                    }
+                  },
+                  "tag": "Node",
+                  "fld": "last_child"
+                },
+                "val": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 11
+                  }
+                }
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "ptr",
+                "qual": {
+                  "const": false,
+                  "volatile": false,
+                  "restrict": false
+                },
+                "pointee": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 1
+                  }
+                },
+                "tag": "Node",
+                "fld": "parent"
+              },
+              "val": {
+                "k": "nullLit",
+                "pt": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "ptr",
+                "qual": {
+                  "const": false,
+                  "volatile": false,
+                  "restrict": false
+                },
+                "pointee": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 1
+                  }
+                },
+                "tag": "Node",
+                "fld": "previous"
+              },
+              "val": {
+                "k": "nullLit",
+                "pt": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "ptr",
+                "qual": {
+                  "const": false,
+                  "volatile": false,
+                  "restrict": false
+                },
+                "pointee": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 1
+                  }
+                },
+                "tag": "Node",
+                "fld": "next"
+              },
+              "val": {
+                "k": "nullLit",
+                "pt": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "name": "destroy_node",
+      "retTy": {
+        "kind": "void"
+      },
+      "params": [
+        {
+          "declId": 1,
+          "name": "n",
+          "ty": {
+            "kind": "ptr",
+            "qual": {
+              "const": false,
+              "volatile": false,
+              "restrict": false
+            },
+            "pointee": {
+              "kind": "struct",
+              "tag": "Node"
+            }
+          },
+          "isConst": false
+        }
+      ],
+      "body": {
+        "k": "block",
+        "scopeId": 1,
+        "stmts": [
+          {
+            "k": "expr",
+            "e": {
+              "k": "call",
+              "fn": {
+                "k": "funRef",
+                "name": "detach"
+              },
+              "args": [
+                {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 1
+                  }
+                }
+              ],
+              "sig": null
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "int",
+                "intType": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 1
+                  }
+                },
+                "tag": "Node",
+                "fld": "state"
+              },
+              "val": {
+                "k": "intLit",
+                "ty": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                },
+                "v": "3"
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "int",
+                "intType": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 1
+                  }
+                },
+                "tag": "Node",
+                "fld": "active"
+              },
+              "val": {
+                "k": "intLit",
+                "ty": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                },
+                "v": "0"
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "ptr",
+                "qual": {
+                  "const": false,
+                  "volatile": false,
+                  "restrict": false
+                },
+                "pointee": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 1
+                  }
+                },
+                "tag": "Node",
+                "fld": "parent"
+              },
+              "val": {
+                "k": "nullLit",
+                "pt": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "ptr",
+                "qual": {
+                  "const": false,
+                  "volatile": false,
+                  "restrict": false
+                },
+                "pointee": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 1
+                  }
+                },
+                "tag": "Node",
+                "fld": "first_child"
+              },
+              "val": {
+                "k": "nullLit",
+                "pt": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "ptr",
+                "qual": {
+                  "const": false,
+                  "volatile": false,
+                  "restrict": false
+                },
+                "pointee": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 1
+                  }
+                },
+                "tag": "Node",
+                "fld": "last_child"
+              },
+              "val": {
+                "k": "nullLit",
+                "pt": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "ptr",
+                "qual": {
+                  "const": false,
+                  "volatile": false,
+                  "restrict": false
+                },
+                "pointee": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 1
+                  }
+                },
+                "tag": "Node",
+                "fld": "previous"
+              },
+              "val": {
+                "k": "nullLit",
+                "pt": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "store",
+              "ty": {
+                "kind": "ptr",
+                "qual": {
+                  "const": false,
+                  "volatile": false,
+                  "restrict": false
+                },
+                "pointee": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              },
+              "addr": {
+                "k": "memberShift",
+                "base": {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 1
+                  }
+                },
+                "tag": "Node",
+                "fld": "next"
+              },
+              "val": {
+                "k": "nullLit",
+                "pt": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              }
+            }
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "call",
+              "fn": {
+                "k": "funRef",
+                "name": "node_unref"
+              },
+              "args": [
+                {
+                  "k": "load",
+                  "ty": {
+                    "kind": "ptr",
+                    "qual": {
+                      "const": false,
+                      "volatile": false,
+                      "restrict": false
+                    },
+                    "pointee": {
+                      "kind": "struct",
+                      "tag": "Node"
+                    }
+                  },
+                  "addr": {
+                    "k": "varAddr",
+                    "decl": 1
+                  }
+                }
+              ],
+              "sig": null
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "name": "scene_finish",
+      "retTy": {
+        "kind": "void"
+      },
+      "params": [
+        {
+          "declId": 1,
+          "name": "s",
+          "ty": {
+            "kind": "ptr",
+            "qual": {
+              "const": false,
+              "volatile": false,
+              "restrict": false
+            },
+            "pointee": {
+              "kind": "struct",
+              "tag": "Scene"
+            }
+          },
+          "isConst": false
+        }
+      ],
+      "body": {
+        "k": "block",
+        "scopeId": 1,
+        "stmts": [
+          {
+            "k": "while",
+            "cond": {
+              "k": "ptrCmp",
+              "op": "ne",
+              "e1": {
+                "k": "load",
+                "ty": {
+                  "kind": "ptr",
+                  "qual": {
+                    "const": false,
+                    "volatile": false,
+                    "restrict": false
+                  },
+                  "pointee": {
+                    "kind": "struct",
+                    "tag": "Node"
+                  }
+                },
+                "addr": {
+                  "k": "memberShift",
+                  "base": {
+                    "k": "memberShift",
+                    "base": {
+                      "k": "load",
+                      "ty": {
+                        "kind": "ptr",
+                        "qual": {
+                          "const": false,
+                          "volatile": false,
+                          "restrict": false
+                        },
+                        "pointee": {
+                          "kind": "struct",
+                          "tag": "Scene"
+                        }
+                      },
+                      "addr": {
+                        "k": "varAddr",
+                        "decl": 1
+                      }
+                    },
+                    "tag": "Scene",
+                    "fld": "root"
+                  },
+                  "tag": "Node",
+                  "fld": "first_child"
+                }
+              },
+              "e2": {
+                "k": "nullLit",
+                "pt": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              }
+            },
+            "body": {
+              "k": "expr",
+              "e": {
+                "k": "call",
+                "fn": {
+                  "k": "funRef",
+                  "name": "destroy_node"
+                },
+                "args": [
+                  {
+                    "k": "load",
+                    "ty": {
+                      "kind": "ptr",
+                      "qual": {
+                        "const": false,
+                        "volatile": false,
+                        "restrict": false
+                      },
+                      "pointee": {
+                        "kind": "struct",
+                        "tag": "Node"
+                      }
+                    },
+                    "addr": {
+                      "k": "memberShift",
+                      "base": {
+                        "k": "memberShift",
+                        "base": {
+                          "k": "load",
+                          "ty": {
+                            "kind": "ptr",
+                            "qual": {
+                              "const": false,
+                              "volatile": false,
+                              "restrict": false
+                            },
+                            "pointee": {
+                              "kind": "struct",
+                              "tag": "Scene"
+                            }
+                          },
+                          "addr": {
+                            "k": "varAddr",
+                            "decl": 1
+                          }
+                        },
+                        "tag": "Scene",
+                        "fld": "root"
+                      },
+                      "tag": "Node",
+                      "fld": "first_child"
+                    }
+                  }
+                ],
+                "sig": null
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": 8,
+      "name": "main",
+      "retTy": {
+        "kind": "int",
+        "intType": {
+          "signedness": "signed",
+          "rank": "int",
+          "isPlainChar": false
+        }
+      },
+      "params": [],
+      "body": {
+        "k": "block",
+        "scopeId": 1,
+        "stmts": [
+          {
+            "k": "decl",
+            "declId": 10,
+            "name": "s",
+            "ty": {
+              "kind": "struct",
+              "tag": "Scene"
+            },
+            "init": null,
+            "isConst": false
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "call",
+              "fn": {
+                "k": "funRef",
+                "name": "scene_init"
+              },
+              "args": [
+                {
+                  "k": "varAddr",
+                  "decl": 10
+                }
+              ],
+              "sig": null
+            }
+          },
+          {
+            "k": "decl",
+            "declId": 11,
+            "name": "count",
+            "ty": {
+              "kind": "int",
+              "intType": {
+                "signedness": "signed",
+                "rank": "int",
+                "isPlainChar": false
+              }
+            },
+            "init": {
+              "k": "intLit",
+              "ty": {
+                "signedness": "signed",
+                "rank": "int",
+                "isPlainChar": false
+              },
+              "v": "0"
+            },
+            "isConst": false
+          },
+          {
+            "k": "decl",
+            "declId": 12,
+            "name": "a",
+            "ty": {
+              "kind": "ptr",
+              "qual": {
+                "const": false,
+                "volatile": false,
+                "restrict": false
+              },
+              "pointee": {
+                "kind": "struct",
+                "tag": "Node"
+              }
+            },
+            "init": {
+              "k": "call",
+              "fn": {
+                "k": "funRef",
+                "name": "node_new"
+              },
+              "args": [
+                {
+                  "k": "intLit",
+                  "ty": {
+                    "signedness": "signed",
+                    "rank": "int",
+                    "isPlainChar": false
+                  },
+                  "v": "1"
+                }
+              ],
+              "sig": null
+            },
+            "isConst": false
+          },
+          {
+            "k": "if",
+            "cond": {
+              "k": "ptrCmp",
+              "op": "ne",
+              "e1": {
+                "k": "load",
+                "ty": {
+                  "kind": "ptr",
+                  "qual": {
+                    "const": false,
+                    "volatile": false,
+                    "restrict": false
+                  },
+                  "pointee": {
+                    "kind": "struct",
+                    "tag": "Node"
+                  }
+                },
+                "addr": {
+                  "k": "varAddr",
+                  "decl": 12
+                }
+              },
+              "e2": {
+                "k": "nullLit",
+                "pt": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              }
+            },
+            "then": {
+              "k": "block",
+              "scopeId": 2,
+              "stmts": [
+                {
+                  "k": "expr",
+                  "e": {
+                    "k": "call",
+                    "fn": {
+                      "k": "funRef",
+                      "name": "node_ref"
+                    },
+                    "args": [
+                      {
+                        "k": "load",
+                        "ty": {
+                          "kind": "ptr",
+                          "qual": {
+                            "const": false,
+                            "volatile": false,
+                            "restrict": false
+                          },
+                          "pointee": {
+                            "kind": "struct",
+                            "tag": "Node"
+                          }
+                        },
+                        "addr": {
+                          "k": "varAddr",
+                          "decl": 12
+                        }
+                      }
+                    ],
+                    "sig": null
+                  }
+                },
+                {
+                  "k": "expr",
+                  "e": {
+                    "k": "call",
+                    "fn": {
+                      "k": "funRef",
+                      "name": "node_unref"
+                    },
+                    "args": [
+                      {
+                        "k": "load",
+                        "ty": {
+                          "kind": "ptr",
+                          "qual": {
+                            "const": false,
+                            "volatile": false,
+                            "restrict": false
+                          },
+                          "pointee": {
+                            "kind": "struct",
+                            "tag": "Node"
+                          }
+                        },
+                        "addr": {
+                          "k": "varAddr",
+                          "decl": 12
+                        }
+                      }
+                    ],
+                    "sig": null
+                  }
+                },
+                {
+                  "k": "expr",
+                  "e": {
+                    "k": "call",
+                    "fn": {
+                      "k": "funRef",
+                      "name": "attach_last"
+                    },
+                    "args": [
+                      {
+                        "k": "memberShift",
+                        "base": {
+                          "k": "varAddr",
+                          "decl": 10
+                        },
+                        "tag": "Scene",
+                        "fld": "root"
+                      },
+                      {
+                        "k": "load",
+                        "ty": {
+                          "kind": "ptr",
+                          "qual": {
+                            "const": false,
+                            "volatile": false,
+                            "restrict": false
+                          },
+                          "pointee": {
+                            "kind": "struct",
+                            "tag": "Node"
+                          }
+                        },
+                        "addr": {
+                          "k": "varAddr",
+                          "decl": 12
+                        }
+                      }
+                    ],
+                    "sig": null
+                  }
+                },
+                {
+                  "k": "expr",
+                  "e": {
+                    "k": "store",
+                    "ty": {
+                      "kind": "int",
+                      "intType": {
+                        "signedness": "signed",
+                        "rank": "int",
+                        "isPlainChar": false
+                      }
+                    },
+                    "addr": {
+                      "k": "varAddr",
+                      "decl": 11
+                    },
+                    "val": {
+                      "k": "binOp",
+                      "op": "add",
+                      "ty": {
+                        "signedness": "signed",
+                        "rank": "int",
+                        "isPlainChar": false
+                      },
+                      "e1": {
+                        "k": "load",
+                        "ty": {
+                          "kind": "int",
+                          "intType": {
+                            "signedness": "signed",
+                            "rank": "int",
+                            "isPlainChar": false
+                          }
+                        },
+                        "addr": {
+                          "k": "varAddr",
+                          "decl": 11
+                        }
+                      },
+                      "e2": {
+                        "k": "intLit",
+                        "ty": {
+                          "signedness": "signed",
+                          "rank": "int",
+                          "isPlainChar": false
+                        },
+                        "v": "1"
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            "else": null
+          },
+          {
+            "k": "decl",
+            "declId": 13,
+            "name": "b",
+            "ty": {
+              "kind": "ptr",
+              "qual": {
+                "const": false,
+                "volatile": false,
+                "restrict": false
+              },
+              "pointee": {
+                "kind": "struct",
+                "tag": "Node"
+              }
+            },
+            "init": {
+              "k": "call",
+              "fn": {
+                "k": "funRef",
+                "name": "node_new"
+              },
+              "args": [
+                {
+                  "k": "intLit",
+                  "ty": {
+                    "signedness": "signed",
+                    "rank": "int",
+                    "isPlainChar": false
+                  },
+                  "v": "2"
+                }
+              ],
+              "sig": null
+            },
+            "isConst": false
+          },
+          {
+            "k": "if",
+            "cond": {
+              "k": "ptrCmp",
+              "op": "ne",
+              "e1": {
+                "k": "load",
+                "ty": {
+                  "kind": "ptr",
+                  "qual": {
+                    "const": false,
+                    "volatile": false,
+                    "restrict": false
+                  },
+                  "pointee": {
+                    "kind": "struct",
+                    "tag": "Node"
+                  }
+                },
+                "addr": {
+                  "k": "varAddr",
+                  "decl": 13
+                }
+              },
+              "e2": {
+                "k": "nullLit",
+                "pt": {
+                  "kind": "struct",
+                  "tag": "Node"
+                }
+              }
+            },
+            "then": {
+              "k": "block",
+              "scopeId": 3,
+              "stmts": [
+                {
+                  "k": "expr",
+                  "e": {
+                    "k": "call",
+                    "fn": {
+                      "k": "funRef",
+                      "name": "attach_last"
+                    },
+                    "args": [
+                      {
+                        "k": "memberShift",
+                        "base": {
+                          "k": "varAddr",
+                          "decl": 10
+                        },
+                        "tag": "Scene",
+                        "fld": "root"
+                      },
+                      {
+                        "k": "load",
+                        "ty": {
+                          "kind": "ptr",
+                          "qual": {
+                            "const": false,
+                            "volatile": false,
+                            "restrict": false
+                          },
+                          "pointee": {
+                            "kind": "struct",
+                            "tag": "Node"
+                          }
+                        },
+                        "addr": {
+                          "k": "varAddr",
+                          "decl": 13
+                        }
+                      }
+                    ],
+                    "sig": null
+                  }
+                },
+                {
+                  "k": "expr",
+                  "e": {
+                    "k": "store",
+                    "ty": {
+                      "kind": "int",
+                      "intType": {
+                        "signedness": "signed",
+                        "rank": "int",
+                        "isPlainChar": false
+                      }
+                    },
+                    "addr": {
+                      "k": "varAddr",
+                      "decl": 11
+                    },
+                    "val": {
+                      "k": "binOp",
+                      "op": "add",
+                      "ty": {
+                        "signedness": "signed",
+                        "rank": "int",
+                        "isPlainChar": false
+                      },
+                      "e1": {
+                        "k": "load",
+                        "ty": {
+                          "kind": "int",
+                          "intType": {
+                            "signedness": "signed",
+                            "rank": "int",
+                            "isPlainChar": false
+                          }
+                        },
+                        "addr": {
+                          "k": "varAddr",
+                          "decl": 11
+                        }
+                      },
+                      "e2": {
+                        "k": "intLit",
+                        "ty": {
+                          "signedness": "signed",
+                          "rank": "int",
+                          "isPlainChar": false
+                        },
+                        "v": "1"
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            "else": null
+          },
+          {
+            "k": "expr",
+            "e": {
+              "k": "call",
+              "fn": {
+                "k": "funRef",
+                "name": "scene_finish"
+              },
+              "args": [
+                {
+                  "k": "varAddr",
+                  "decl": 10
+                }
+              ],
+              "sig": null
+            }
+          },
+          {
+            "k": "return",
+            "val": {
+              "k": "load",
+              "ty": {
+                "kind": "int",
+                "intType": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                }
+              },
+              "addr": {
+                "k": "varAddr",
+                "decl": 11
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

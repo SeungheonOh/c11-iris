@@ -1,0 +1,124 @@
+{
+  "schema": 2,
+  "target": "x86_64-linux-gnu",
+  "tags": [],
+  "globals": [],
+  "funs": [
+    {
+      "id": 0,
+      "name": "main",
+      "retTy": {
+        "kind": "int",
+        "intType": {
+          "signedness": "signed",
+          "rank": "int",
+          "isPlainChar": false
+        }
+      },
+      "params": [],
+      "body": {
+        "k": "block",
+        "scopeId": 1,
+        "stmts": [
+          {
+            "k": "decl",
+            "declId": 10,
+            "name": "x",
+            "ty": {
+              "kind": "int",
+              "intType": {
+                "signedness": "signed",
+                "rank": "long",
+                "isPlainChar": false
+              }
+            },
+            "init": {
+              "k": "intLit",
+              "ty": {
+                "signedness": "signed",
+                "rank": "long",
+                "isPlainChar": false
+              },
+              "v": "42"
+            },
+            "isConst": false
+          },
+          {
+            "k": "decl",
+            "declId": 11,
+            "name": "p",
+            "ty": {
+              "kind": "ptr",
+              "qual": {
+                "const": false,
+                "volatile": false,
+                "restrict": false
+              },
+              "pointee": {
+                "kind": "int",
+                "intType": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                }
+              }
+            },
+            "init": {
+              "k": "castPtr",
+              "dst": {
+                "kind": "int",
+                "intType": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                }
+              },
+              "e": {
+                "k": "varAddr",
+                "decl": 10
+              }
+            },
+            "isConst": false
+          },
+          {
+            "k": "return",
+            "val": {
+              "k": "load",
+              "ty": {
+                "kind": "int",
+                "intType": {
+                  "signedness": "signed",
+                  "rank": "int",
+                  "isPlainChar": false
+                }
+              },
+              "addr": {
+                "k": "load",
+                "ty": {
+                  "kind": "ptr",
+                  "qual": {
+                    "const": false,
+                    "volatile": false,
+                    "restrict": false
+                  },
+                  "pointee": {
+                    "kind": "int",
+                    "intType": {
+                      "signedness": "signed",
+                      "rank": "int",
+                      "isPlainChar": false
+                    }
+                  }
+                },
+                "addr": {
+                  "k": "varAddr",
+                  "decl": 11
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

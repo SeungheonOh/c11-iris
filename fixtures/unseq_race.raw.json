@@ -1,0 +1,51 @@
+{"target": "x86_64-linux-gnu",
+ "tags": [],
+ "schema": 2,
+ "globals": [],
+ "funs":
+ [{"retTy":
+   {"kind": "int",
+    "intType": {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+   "params": [],
+   "name": "unseq_race",
+   "id": 0,
+   "body":
+   {"stmts":
+    [{"ty":
+      {"kind": "int",
+       "intType":
+       {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+      "name": "x",
+      "k": "decl",
+      "init":
+      {"v": "0",
+       "ty": {"signedness": "signed", "rank": "int", "isPlainChar": false},
+       "k": "intLit"},
+      "declId": 10},
+     {"val":
+      {"k": "unseq",
+       "e2":
+       {"val":
+        {"v": "2",
+         "ty": {"signedness": "signed", "rank": "int", "isPlainChar": false},
+         "k": "intLit"},
+        "ty":
+        {"kind": "int",
+         "intType":
+         {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+        "k": "store",
+        "addr": {"k": "varAddr", "decl": 10}},
+       "e1":
+       {"val":
+        {"v": "1",
+         "ty": {"signedness": "signed", "rank": "int", "isPlainChar": false},
+         "k": "intLit"},
+        "ty":
+        {"kind": "int",
+         "intType":
+         {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+        "k": "store",
+        "addr": {"k": "varAddr", "decl": 10}}},
+      "k": "return"}],
+    "scopeId": 1,
+    "k": "block"}}]}

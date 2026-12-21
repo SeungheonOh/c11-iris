@@ -1,0 +1,24 @@
+name = "c11-iris"
+version = "0.1.0"
+defaultTargets = ["C11Iris", "c11-check"]
+
+[[require]]
+name = "iris"
+git = "https://github.com/leanprover-community/iris-lean"
+rev = "v4.36.0"
+subDir = "Iris"
+
+[[lean_lib]]
+name = "C11"
+globs = ["C11.+"]
+
+[[lean_lib]]
+name = "C11Iris"
+
+[[lean_exe]]
+name = "c11-check"
+root = "C11.CLI"
+
+[[lean_lib]]
+name = "Learn"
+globs = ["Learn.+"]

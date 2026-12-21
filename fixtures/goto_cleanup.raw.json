@@ -1,0 +1,67 @@
+{"target": "x86_64-linux-gnu",
+ "tags": [],
+ "schema": 2,
+ "globals": [],
+ "funs":
+ [{"retTy":
+   {"kind": "int",
+    "intType": {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+   "params": [],
+   "name": "goto_cleanup",
+   "id": 0,
+   "body":
+   {"stmts":
+    [{"ty":
+      {"kind": "int",
+       "intType":
+       {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+      "name": "res",
+      "k": "decl",
+      "init":
+      {"v": "0",
+       "ty": {"signedness": "signed", "rank": "int", "isPlainChar": false},
+       "k": "intLit"},
+      "declId": 10},
+     {"stmts":
+      [{"ty":
+        {"kind": "int",
+         "intType":
+         {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+        "name": "tmp",
+        "k": "decl",
+        "init":
+        {"v": "99",
+         "ty": {"signedness": "signed", "rank": "int", "isPlainChar": false},
+         "k": "intLit"},
+        "declId": 11},
+       {"k": "expr",
+        "e":
+        {"val":
+         {"ty":
+          {"kind": "int",
+           "intType":
+           {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+          "k": "load",
+          "addr": {"k": "varAddr", "decl": 11}},
+         "ty":
+         {"kind": "int",
+          "intType":
+          {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+         "k": "store",
+         "addr": {"k": "varAddr", "decl": 10}}},
+       {"label": "done", "k": "goto"}],
+      "scopeId": 2,
+      "k": "block"},
+     {"label": "done",
+      "k": "label",
+      "body":
+      {"val":
+       {"ty":
+        {"kind": "int",
+         "intType":
+         {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+        "k": "load",
+        "addr": {"k": "varAddr", "decl": 10}},
+       "k": "return"}}],
+    "scopeId": 1,
+    "k": "block"}}]}

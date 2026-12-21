@@ -1,0 +1,20 @@
+name = "c11-aristotle-compat"
+version = "0.1.0"
+defaultTargets = ["C2lean", "C11Aristotle"]
+
+[[require]]
+name = "c11-iris"
+path = ".."
+
+[[require]]
+name = "mathlib"
+git = "https://github.com/leanprover-community/mathlib4"
+rev = "v4.36.0"
+
+[[lean_lib]]
+name = "C2lean"
+globs = ["C2lean.+"]
+
+[[lean_lib]]
+name = "C11Aristotle"
+globs = ["C11Aristotle.+"]

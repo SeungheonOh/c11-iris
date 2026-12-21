@@ -1,0 +1,188 @@
+{"target": "x86_64-linux-gnu",
+ "tags": [],
+ "schema": 2,
+ "globals": [],
+ "funs":
+ [{"retTy":
+   {"kind": "int",
+    "intType": {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+   "params": [],
+   "name": "sum_array",
+   "id": 0,
+   "body":
+   {"stmts":
+    [{"ty":
+      {"len": 3,
+       "kind": "array",
+       "elem":
+       {"kind": "int",
+        "intType":
+        {"signedness": "signed", "rank": "int", "isPlainChar": false}}},
+      "name": "arr",
+      "k": "decl",
+      "init": null,
+      "declId": 10},
+     {"k": "expr",
+      "e":
+      {"val":
+       {"v": "10",
+        "ty": {"signedness": "signed", "rank": "int", "isPlainChar": false},
+        "k": "intLit"},
+       "ty":
+       {"kind": "int",
+        "intType":
+        {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+       "k": "store",
+       "addr":
+       {"k": "arrayShift",
+        "idx":
+        {"v": "0",
+         "ty": {"signedness": "signed", "rank": "int", "isPlainChar": false},
+         "k": "intLit"},
+        "base": {"k": "arrayDecay", "e": {"k": "varAddr", "decl": 10}}}}},
+     {"k": "expr",
+      "e":
+      {"val":
+       {"v": "20",
+        "ty": {"signedness": "signed", "rank": "int", "isPlainChar": false},
+        "k": "intLit"},
+       "ty":
+       {"kind": "int",
+        "intType":
+        {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+       "k": "store",
+       "addr":
+       {"k": "arrayShift",
+        "idx":
+        {"v": "1",
+         "ty": {"signedness": "signed", "rank": "int", "isPlainChar": false},
+         "k": "intLit"},
+        "base": {"k": "arrayDecay", "e": {"k": "varAddr", "decl": 10}}}}},
+     {"k": "expr",
+      "e":
+      {"val":
+       {"v": "12",
+        "ty": {"signedness": "signed", "rank": "int", "isPlainChar": false},
+        "k": "intLit"},
+       "ty":
+       {"kind": "int",
+        "intType":
+        {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+       "k": "store",
+       "addr":
+       {"k": "arrayShift",
+        "idx":
+        {"v": "2",
+         "ty": {"signedness": "signed", "rank": "int", "isPlainChar": false},
+         "k": "intLit"},
+        "base": {"k": "arrayDecay", "e": {"k": "varAddr", "decl": 10}}}}},
+     {"ty":
+      {"kind": "int",
+       "intType":
+       {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+      "name": "s",
+      "k": "decl",
+      "init":
+      {"v": "0",
+       "ty": {"signedness": "signed", "rank": "int", "isPlainChar": false},
+       "k": "intLit"},
+      "declId": 11},
+     {"ty":
+      {"kind": "int",
+       "intType":
+       {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+      "name": "i",
+      "k": "decl",
+      "init":
+      {"v": "0",
+       "ty": {"signedness": "signed", "rank": "int", "isPlainChar": false},
+       "k": "intLit"},
+      "declId": 12},
+     {"k": "while",
+      "cond":
+      {"ty": {"signedness": "signed", "rank": "int", "isPlainChar": false},
+       "op": "lt",
+       "k": "binOp",
+       "e2":
+       {"v": "3",
+        "ty": {"signedness": "signed", "rank": "int", "isPlainChar": false},
+        "k": "intLit"},
+       "e1":
+       {"ty":
+        {"kind": "int",
+         "intType":
+         {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+        "k": "load",
+        "addr": {"k": "varAddr", "decl": 12}}},
+      "body":
+      {"stmts":
+       [{"k": "expr",
+         "e":
+         {"val":
+          {"ty": {"signedness": "signed", "rank": "int", "isPlainChar": false},
+           "op": "add",
+           "k": "binOp",
+           "e2":
+           {"ty":
+            {"kind": "int",
+             "intType":
+             {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+            "k": "load",
+            "addr":
+            {"k": "arrayShift",
+             "idx":
+             {"ty":
+              {"kind": "int",
+               "intType":
+               {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+              "k": "load",
+              "addr": {"k": "varAddr", "decl": 12}},
+             "base": {"k": "arrayDecay", "e": {"k": "varAddr", "decl": 10}}}},
+           "e1":
+           {"ty":
+            {"kind": "int",
+             "intType":
+             {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+            "k": "load",
+            "addr": {"k": "varAddr", "decl": 11}}},
+          "ty":
+          {"kind": "int",
+           "intType":
+           {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+          "k": "store",
+          "addr": {"k": "varAddr", "decl": 11}}},
+        {"k": "expr",
+         "e":
+         {"val":
+          {"ty": {"signedness": "signed", "rank": "int", "isPlainChar": false},
+           "op": "add",
+           "k": "binOp",
+           "e2":
+           {"v": "1",
+            "ty": {"signedness": "signed", "rank": "int", "isPlainChar": false},
+            "k": "intLit"},
+           "e1":
+           {"ty":
+            {"kind": "int",
+             "intType":
+             {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+            "k": "load",
+            "addr": {"k": "varAddr", "decl": 12}}},
+          "ty":
+          {"kind": "int",
+           "intType":
+           {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+          "k": "store",
+          "addr": {"k": "varAddr", "decl": 12}}}],
+       "scopeId": 2,
+       "k": "block"}},
+     {"val":
+      {"ty":
+       {"kind": "int",
+        "intType":
+        {"signedness": "signed", "rank": "int", "isPlainChar": false}},
+       "k": "load",
+       "addr": {"k": "varAddr", "decl": 11}},
+      "k": "return"}],
+    "scopeId": 1,
+    "k": "block"}}]}
