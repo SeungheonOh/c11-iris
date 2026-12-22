@@ -7,6 +7,7 @@ public import C11.Iris.Tactics.Unseq
 public import C11.Iris.Tactics.Control
 public import C11.Iris.Tactics.Call
 public import C11.Iris.Tactics.Trace
+public import C11.Iris.Pretty
 
 @[expose] public section
 

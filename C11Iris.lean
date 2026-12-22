@@ -10,6 +10,7 @@ public import C11.Iris.Adequacy
 public import C11.Iris.Rules
 public import C11.Iris.Resources
 public import C11.Iris.Notation
+public import C11.Iris.Pretty
 public import C11.Iris.Variables
 public import C11.Iris.Layout
 public import C11.Iris.ReadOnly
