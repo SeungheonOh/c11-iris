@@ -83,20 +83,40 @@ def _strip_leading_quals(q: str) -> Tuple[str, bool, bool, bool]:
     is_restrict = False
     s = q.strip()
     while True:
-        if s.startswith("const "):
+        if s == "const" or s.startswith("const "):
             is_const = True
-            s = s[6:].strip()
-        elif s.startswith("volatile "):
+            s = s[5:].strip()
+        elif s == "volatile" or s.startswith("volatile "):
             is_volatile = True
-            s = s[9:].strip()
-        elif s.startswith("restrict "):
-            is_restrict = True
-            s = s[9:].strip()
-        elif s.startswith("_Atomic "):
             s = s[8:].strip()
+        elif s == "restrict" or s.startswith("restrict "):
+            is_restrict = True
+            s = s[8:].strip()
+        elif s == "_Atomic" or s.startswith("_Atomic "):
+            s = s[7:].strip()
         else:
             break
     return s, is_const, is_volatile, is_restrict
+
+
+def _parse_array_dims(dims_str: str, qtype: str) -> Tuple[List[Optional[int]], bool]:
+    dims: List[Optional[int]] = []
+    pos = 0
+    while pos < len(dims_str):
+        if dims_str[pos] != "[":
+            return [], False
+        rb = dims_str.find("]", pos + 1)
+        if rb == -1:
+            return [], False
+        nstr = dims_str[pos + 1 : rb].strip()
+        if nstr == "":
+            dims.append(None)
+        elif nstr.isdigit():
+            dims.append(int(nstr))
+        else:
+            raise ValueError(f"Unsupported non-constant array bound in type: {qtype!r}")
+        pos = rb + 1
+    return dims, bool(dims)
 
 
 def _strip_trailing_quals(q: str) -> Tuple[str, bool, bool, bool]:
@@ -162,12 +182,29 @@ def _parse_type_str(
         else:
             break
 
-    # Function pointer: `ret (*)(params)` or `ret (* const)(params)`
-    m_fnptr = re.match(r"^(.*?)\(\s*\*(.*?)\)\s*\((.*)\)\s*$", q)
+    # Array of function pointers: `ret (*[N]...)(params)` or `ret (*const[N]...)(params)`
+    m_fnptr_arr = re.match(r"^(.*?)\(\s*\*((?:const|volatile|restrict|\s)*)((?:\[[^\]]*\])+)\s*\)\s*\((.*)\)\s*$", q)
+    if m_fnptr_arr:
+        ret_s, ptr_quals_s, dims_s, params_s = (
+            m_fnptr_arr.group(1), m_fnptr_arr.group(2), m_fnptr_arr.group(3), m_fnptr_arr.group(4)
+        )
+        dims, ok_dims = _parse_array_dims(dims_s.strip(), qtype)
+        if not ok_dims:
+            raise ValueError(f"Unsupported array dimensions in function-pointer array type: {qtype!r}")
+        elem_ty, elem_const = _parse_type_str(f"{ret_s}(*{ptr_quals_s})({params_s})", typedefs)
+        arr_ty: Dict[str, Any] = elem_ty
+        for n in reversed(dims):
+            arr_ty = {"kind": "array", "elem": arr_ty, "len": n}
+        return arr_ty, elem_const
+
+    # Function pointer (including `ret (**)(params)` and `ret (*const *)(params)`):
+    m_fnptr = re.match(r"^(.*?)\(\s*(\*(?:(?:\*|const|volatile|restrict|\s)*))\)\s*\((.*)\)\s*$", q)
     if m_fnptr:
-        ret_s, ptr_quals_s, params_s = m_fnptr.group(1), m_fnptr.group(2), m_fnptr.group(3)
+        ret_s, ptr_chain, params_s = m_fnptr.group(1), m_fnptr.group(2), m_fnptr.group(3)
         ret_ty, _ = _parse_type_str(ret_s, typedefs)
-        _, pc, pv, pr = _strip_leading_quals(ptr_quals_s)
+        n_stars = ptr_chain.count("*")
+        trailing_q = ptr_chain.rsplit("*", 1)[1]
+        _, pc, _, _ = _strip_leading_quals(trailing_q)
         variadic = False
         param_tys: List[Dict[str, Any]] = []
         ps = params_s.strip()
@@ -178,15 +215,14 @@ def _parse_type_str(
                 else:
                     pt, _ = _parse_type_str(p, typedefs)
                     param_tys.append(pt)
-        fn_ty = {"kind": "fn", "ret": ret_ty, "params": param_tys, "variadic": variadic}
-        return (
-            {
+        cur_ty: Dict[str, Any] = {"kind": "fn", "ret": ret_ty, "params": param_tys, "variadic": variadic}
+        for _ in range(n_stars):
+            cur_ty = {
                 "kind": "ptr",
-                "qual": {"const": pc, "volatile": pv, "restrict": pr},
-                "pointee": fn_ty,
-            },
-            pc,
-        )
+                "qual": {"const": False, "volatile": False, "restrict": False},
+                "pointee": cur_ty,
+            }
+        return cur_ty, pc
 
     # Function type: `ret (params)`
     m_fn = re.match(r"^([^(]+?)\(([^()]*)\)\s*$", q)
@@ -229,6 +265,21 @@ def _parse_type_str(
             tc,
         )
 
+    # Pointer to array: e.g. `int (*)[3]` or `int (*const)[2][3]`
+    m_pa = re.match(r"^(.+?)\(\s*\*\s*((?:const|volatile|restrict|\s)*)\)\s*(\[.+)$", q_no_trail)
+    if m_pa:
+        ptr_q = m_pa.group(2)
+        pc = bool(re.search(r"\bconst\b", ptr_q))
+        elem_ty, _ = _parse_type_str(f"{m_pa.group(1).strip()}{m_pa.group(3).strip()}", typedefs)
+        return (
+            {
+                "kind": "ptr",
+                "qual": {"const": False, "volatile": False, "restrict": False},
+                "pointee": elem_ty,
+            },
+            tc or pc,
+        )
+
     # Array: handle multi-dimensional arrays `T[N][M]` left-to-right!
     # Check array BEFORE `struct ` / `union ` so `struct S[2]` parses as array of struct S.
     if q_no_trail.endswith("]") and "[" in q_no_trail:
@@ -239,26 +290,8 @@ def _parse_type_str(
         elem_base = q_no_trail[:first_lb].strip()
         dims_str = q_no_trail[first_lb:]
         # Make sure the brackets are balanced trailing dimensions.
-        dims: List[Optional[int]] = []
-        pos = 0
-        ok_dims = True
-        while pos < len(dims_str):
-            if dims_str[pos] != "[":
-                ok_dims = False
-                break
-            rb = dims_str.find("]", pos + 1)
-            if rb == -1:
-                ok_dims = False
-                break
-            nstr = dims_str[pos + 1 : rb].strip()
-            if nstr == "":
-                dims.append(None)
-            elif nstr.isdigit():
-                dims.append(int(nstr))
-            else:
-                raise ValueError(f"Unsupported non-constant array bound in type: {qtype!r}")
-            pos = rb + 1
-        if ok_dims and dims:
+        dims, ok_dims = _parse_array_dims(dims_str, qtype)
+        if ok_dims:
             elem_ty, elem_const = _parse_type_str(elem_base, typedefs)
             cur = elem_ty
             for n in reversed(dims):
@@ -271,9 +304,15 @@ def _parse_type_str(
     if q_core == "void":
         return {"kind": "void"}, is_const
     if q_core.startswith("struct "):
-        return {"kind": "struct", "tag": q_core[7:].strip()}, is_const
+        tag = q_core[7:].strip()
+        if not tag or any(ch in tag for ch in " ()[]*,;\t\n\r"):
+            raise ValueError(f"Unsupported struct type in converter: {qtype!r}")
+        return {"kind": "struct", "tag": tag}, is_const
     if q_core.startswith("union "):
-        return {"kind": "union", "tag": q_core[6:].strip()}, is_const
+        tag = q_core[6:].strip()
+        if not tag or any(ch in tag for ch in " ()[]*,;\t\n\r"):
+            raise ValueError(f"Unsupported union type in converter: {qtype!r}")
+        return {"kind": "union", "tag": tag}, is_const
     if q_core in INT_TYPE_MAP:
         s, r, pc = INT_TYPE_MAP[q_core]
         return {"kind": "int", "intType": mk_int_type(s, r, pc)}, is_const
@@ -359,11 +398,13 @@ class Converter:
         self.funs: List[Dict[str, Any]] = []
         self.typedefs: Dict[str, Tuple[Dict[str, Any], bool]] = {}
         self.anon_records: Dict[str, Dict[str, Any]] = {}
+        self.enum_consts: Dict[str, int] = {}
         self.decl_ids: Dict[str, int] = {}
         self.next_decl = 1
         self.next_scope = 1
         self.label_names: Dict[str, str] = {}
         self.cur_fn_name: str = ""
+        self.shadowed_tags: set[str] = set()
 
     def parse_qual_type(self, type_obj_or_str: Any) -> Tuple[Dict[str, Any], bool]:
         return parse_qual_type(type_obj_or_str, self.typedefs)
@@ -374,7 +415,7 @@ class Converter:
             self.next_decl += 1
         return self.decl_ids[clang_id]
 
-    def sizeof_ty(self, ty: Dict[str, Any]) -> int:
+    def sizeof_ty(self, ty: Dict[str, Any], allow_shadowed: bool = False) -> int:
         k = ty["kind"]
         if k == "int":
             return INT_SIZES[ty["intType"]["rank"]]
@@ -383,8 +424,10 @@ class Converter:
         if k == "array":
             if ty["len"] is None:
                 return 0
-            return ty["len"] * self.sizeof_ty(ty["elem"])
+            return ty["len"] * self.sizeof_ty(ty["elem"], allow_shadowed=allow_shadowed)
         if k in ("struct", "union"):
+            if not allow_shadowed and ty["tag"] in self.shadowed_tags:
+                raise ValueError(f"Unsupported local shadowed record tag {ty['tag']!r}")
             td = self.tag_map.get(ty["tag"])
             if td is None:
                 raise ValueError(f"sizeof on unknown tag {ty['tag']!r}")
@@ -400,11 +443,82 @@ class Converter:
         if k == "array":
             return self.alignof_ty(ty["elem"])
         if k in ("struct", "union"):
+            if ty["tag"] in self.shadowed_tags:
+                raise ValueError(f"Unsupported local shadowed record tag {ty['tag']!r}")
             td = self.tag_map.get(ty["tag"])
             if td is None:
                 raise ValueError(f"alignof on unknown tag {ty['tag']!r}")
             return td["_align"]
         return 1
+
+    def _reject_vlas(self, node: Any) -> None:
+        if isinstance(node, dict):
+            kind = node.get("kind")
+            if kind in ("AlignedAttr", "PackedAttr", "MaxFieldAlignmentAttr"):
+                raise ValueError(f"Unsupported alignment/layout attribute: {kind!r}")
+            if kind == "VariableArrayType" or node.get("isVariablyModified"):
+                qt = node.get("type", {}).get("qualType", "") if isinstance(node.get("type"), dict) else ""
+                raise ValueError(f"Unsupported variable-length array / variably modified type: {qt!r}")
+            for child in node.get("inner", []):
+                self._reject_vlas(child)
+            for child in node.get("array_filler", []):
+                self._reject_vlas(child)
+        elif isinstance(node, list):
+            for item in node:
+                self._reject_vlas(item)
+
+    def _extract_const_expr_value(self, node: Any) -> Optional[int]:
+        cur = node
+        for _ in range(16):
+            if not isinstance(cur, dict):
+                return None
+            k = cur.get("kind")
+            if k == "ConstantExpr" and "value" in cur:
+                try:
+                    return int(str(cur["value"]))
+                except ValueError:
+                    return None
+            if k in ("ImplicitCastExpr", "CStyleCastExpr", "ParenExpr", "ConstantExpr") and cur.get("inner"):
+                cur = cur["inner"][0]
+                continue
+            return None
+        return None
+
+    def _collect_enum_decl(self, node: Dict[str, Any]) -> None:
+        cur_val = 0
+        for child in node.get("inner", []):
+            if child.get("kind") != "EnumConstantDecl":
+                continue
+            cid = child.get("id", "")
+            val: Optional[int] = None
+            init_children = [c for c in child.get("inner", []) if c.get("kind") != "FullComment"]
+            if init_children:
+                init_n = init_children[0]
+                val = self._extract_const_expr_value(init_n)
+                if val is None:
+                    try:
+                        val = self._eval_const_int(init_n)
+                    except ValueError:
+                        val = None
+                if val is None:
+                    raise ValueError(f"Non-constant enumerator value for {child.get('name')!r}")
+            else:
+                val = cur_val
+            if cid:
+                self.enum_consts[cid] = val
+            cur_val = val + 1
+
+    def _collect_enums(self, node: Any) -> None:
+        if isinstance(node, dict):
+            for child in node.get("inner", []):
+                self._collect_enums(child)
+            for child in node.get("array_filler", []):
+                self._collect_enums(child)
+            if node.get("kind") == "EnumDecl":
+                self._collect_enum_decl(node)
+        elif isinstance(node, list):
+            for item in node:
+                self._collect_enums(item)
 
     def convert_tu(self, node: Dict[str, Any]) -> Dict[str, Any]:
         current_file = ""
@@ -418,18 +532,31 @@ class Converter:
             if _is_system_file(current_file):
                 if kind == "TypedefDecl":
                     self._record_typedef(child, allow_anon=False)
+                elif kind in ("EnumDecl", "RecordDecl"):
+                    self._collect_enums(child)
                 continue
             if kind == "RecordDecl" and child.get("completeDefinition"):
+                self._reject_vlas(child)
                 rname = child.get("name", "")
                 if rname:
                     self.convert_record(child)
                 elif isinstance(child.get("id"), str):
                     self.anon_records[child["id"]] = child
+                self._collect_enums(child)
+            elif kind == "EnumDecl":
+                self._reject_vlas(child)
+                self._collect_enums(child)
             elif kind == "TypedefDecl":
+                self._reject_vlas(child)
+                self._collect_enums(child)
                 self._record_typedef(child, allow_anon=True)
             elif kind == "VarDecl":
+                self._reject_vlas(child)
+                self._collect_enums(child)
                 self.convert_global(child)
             elif kind == "FunctionDecl" and any(c.get("kind") == "CompoundStmt" for c in child.get("inner", [])):
+                self._reject_vlas(child)
+                self._collect_enums(child)
                 self.convert_fun(child)
         clean_tags = [
             {"id": t["id"], "name": t["name"], "isUnion": t["isUnion"], "fields": t["fields"]}
@@ -502,88 +629,265 @@ class Converter:
         self.tags.append(td)
         self.tag_map[name] = td
 
+    def _init_list_elems(self, node: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
+        af = node.get("array_filler")
+        if isinstance(af, list) and len(af) >= 1:
+            filler = af[0]
+            elems = list(node.get("inner", [])) + list(af[1:])
+            return elems, filler
+        return list(node.get("inner", [])), None
+
+    def _wrap_int_type(self, val: int, it: Dict[str, Any]) -> int:
+        if it["rank"] == "bool":
+            return 0 if val == 0 else 1
+        bits = 8 * INT_SIZES[it["rank"]]
+        mod = 1 << bits
+        u = val % mod
+        if it["signedness"] == "unsigned":
+            return u
+        return u - mod if u >= (1 << (bits - 1)) else u
+
+    def _node_int_type(self, node: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        if "type" in node:
+            try:
+                ty, _ = self.parse_qual_type(node["type"])
+                if ty["kind"] == "int":
+                    return ty["intType"]
+            except Exception:
+                pass
+        return None
+
+    def _checked_arith(self, val: int, it: Optional[Dict[str, Any]]) -> Optional[int]:
+        if it is None:
+            return None
+        if it["rank"] == "bool":
+            return 0 if val == 0 else 1
+        bits = 8 * INT_SIZES[it["rank"]]
+        if it["signedness"] == "unsigned":
+            return val % (1 << bits)
+        min_s = -(1 << (bits - 1))
+        max_s = (1 << (bits - 1)) - 1
+        return val if min_s <= val <= max_s else None
+
+    def _wrap_node_int(self, val: int, node: Dict[str, Any]) -> int:
+        it = self._node_int_type(node)
+        return self._wrap_int_type(val, it) if it is not None else val
+
+    def _is_const_null_ptr(self, node: Optional[Dict[str, Any]]) -> bool:
+        if node is None or node.get("kind") == "ImplicitValueInitExpr":
+            return True
+        kind = node.get("kind")
+        if kind == "ParenExpr":
+            return self._is_const_null_ptr(node["inner"][0])
+        if kind == "InitListExpr":
+            elems, filler = self._init_list_elems(node)
+            return self._is_const_null_ptr(elems[0] if elems else filler)
+        if kind in ("ImplicitCastExpr", "CStyleCastExpr"):
+            ck = node.get("castKind")
+            src = node["inner"][0]
+            if ck == "NullToPointer":
+                if self._node_int_type(src) is not None:
+                    return self._eval_const_int(src) == 0
+                return self._is_const_null_ptr(src)
+            if ck == "IntegralToPointer":
+                return self._node_int_type(src) is not None and self._eval_const_int(src) == 0
+            if ck in ("BitCast", "NoOp"):
+                return self._is_const_null_ptr(src)
+            return False
+        return self._node_int_type(node) is not None and self._eval_const_int(node) == 0
+
     def _eval_const_int(self, node: Dict[str, Any]) -> Optional[int]:
+        if "type" in node and self._node_int_type(node) is None:
+            return None
         kind = node.get("kind")
         if kind == "ParenExpr":
             return self._eval_const_int(node["inner"][0])
-        if kind == "IntegerLiteral":
-            return int(str(node["value"]))
-        if kind == "ImplicitCastExpr" or kind == "CStyleCastExpr":
+        if kind == "ConstantExpr":
             return self._eval_const_int(node["inner"][0])
+        if kind == "DeclRefExpr":
+            ref = node.get("referencedDecl", {})
+            if ref.get("kind") == "EnumConstantDecl":
+                val = self.enum_consts.get(ref.get("id", ""))
+                if val is not None:
+                    return self._wrap_node_int(val, node)
+            return None
+        if kind == "ImplicitValueInitExpr":
+            return 0
+        if kind == "InitListExpr":
+            elems, filler = self._init_list_elems(node)
+            inner = elems[0] if elems else filler
+            return self._eval_const_int(inner) if inner is not None else 0
+        if kind == "IntegerLiteral":
+            return self._wrap_node_int(int(str(node["value"])), node)
+        if kind == "CharacterLiteral":
+            return self._wrap_node_int(int(node["value"]), node)
+        if kind == "ImplicitCastExpr" or kind == "CStyleCastExpr":
+            src = node["inner"][0]
+            if self._node_int_type(src) is None:
+                return None
+            if node.get("castKind") not in ("IntegralCast", "IntegralToBoolean", "NoOp", "LValueToRValue"):
+                return None
+            v = self._eval_const_int(src)
+            if v is None:
+                return None
+            if node.get("castKind") == "IntegralToBoolean":
+                return 0 if v == 0 else 1
+            return self._wrap_node_int(v, node)
         if kind == "UnaryOperator":
-            v = self._eval_const_int(node["inner"][0])
+            src = node["inner"][0]
+            if self._node_int_type(src) is None:
+                return None
+            v = self._eval_const_int(src)
             if v is None:
                 return None
             op = node["opcode"]
+            it = self._node_int_type(node)
             if op == "-":
-                return -v
+                return self._checked_arith(-v, it)
             if op == "+":
-                return v
+                return self._checked_arith(v, it)
             if op == "~":
-                return ~v
+                return self._wrap_int_type(~v, it) if it is not None else None
+            if op == "!":
+                return 1 if v == 0 else 0
         if kind == "BinaryOperator":
-            l = self._eval_const_int(node["inner"][0])
-            r = self._eval_const_int(node["inner"][1])
-            if l is None or r is None:
+            lhs_n, rhs_n = node["inner"][0], node["inner"][1]
+            if self._node_int_type(lhs_n) is None or self._node_int_type(rhs_n) is None:
                 return None
             op = node["opcode"]
+            if op == "&&":
+                l = self._eval_const_int(lhs_n)
+                if l is None:
+                    return None
+                if l == 0:
+                    return 0
+                r = self._eval_const_int(rhs_n)
+                if r is None:
+                    return None
+                return 1 if r != 0 else 0
+            if op == "||":
+                l = self._eval_const_int(lhs_n)
+                if l is None:
+                    return None
+                if l != 0:
+                    return 1
+                r = self._eval_const_int(rhs_n)
+                if r is None:
+                    return None
+                return 1 if r != 0 else 0
+            l = self._eval_const_int(lhs_n)
+            r = self._eval_const_int(rhs_n)
+            if l is None or r is None:
+                return None
+            it = self._node_int_type(node)
             if op == "+":
-                return l + r
+                return self._checked_arith(l + r, it)
             if op == "-":
-                return l - r
+                return self._checked_arith(l - r, it)
             if op == "*":
-                return l * r
-            if op == "/" and r != 0:
-                return int(l / r)
-            if op == "%" and r != 0:
-                return l % r
+                return self._checked_arith(l * r, it)
+            if op == "/":
+                if r == 0:
+                    return None
+                q = (abs(l) // abs(r)) * (-1 if (l < 0) ^ (r < 0) else 1)
+                return self._checked_arith(q, it)
+            if op == "%":
+                if r == 0:
+                    return None
+                if it is not None and it["signedness"] == "signed" and l == -(1 << (8 * INT_SIZES[it["rank"]] - 1)) and r == -1:
+                    return None
+                q = (abs(l) // abs(r)) * (-1 if (l < 0) ^ (r < 0) else 1)
+                return self._checked_arith(l - q * r, it)
             if op == "<<":
-                return l << r
+                if it is None:
+                    return None
+                bits = 8 * INT_SIZES[it["rank"]]
+                if r < 0 or r >= bits:
+                    return None
+                if it["signedness"] == "signed":
+                    if l < 0 or (l << r) > (1 << (bits - 1)) - 1:
+                        return None
+                    return l << r
+                return (l << r) % (1 << bits)
             if op == ">>":
+                if it is None:
+                    return None
+                bits = 8 * INT_SIZES[it["rank"]]
+                if r < 0 or r >= bits:
+                    return None
+                if it["signedness"] == "unsigned":
+                    return (l % (1 << bits)) >> r
                 return l >> r
             if op == "&":
-                return l & r
+                return self._wrap_int_type(l & r, it) if it is not None else None
             if op == "|":
-                return l | r
+                return self._wrap_int_type(l | r, it) if it is not None else None
             if op == "^":
-                return l ^ r
-        if kind == "UnaryExprOrTypeTraitExpr" and node.get("name") == "sizeof":
-            return self._eval_sizeof(node)
+                return self._wrap_int_type(l ^ r, it) if it is not None else None
+            if op == "==":
+                return 1 if l == r else 0
+            if op == "!=":
+                return 1 if l != r else 0
+            if op == "<":
+                return 1 if l < r else 0
+            if op == "<=":
+                return 1 if l <= r else 0
+            if op == ">":
+                return 1 if l > r else 0
+            if op == ">=":
+                return 1 if l >= r else 0
+        if kind == "ConditionalOperator":
+            cond_n = node["inner"][0]
+            if self._node_int_type(cond_n) is None:
+                return None
+            c = self._eval_const_int(cond_n)
+            if c is None:
+                return None
+            branch = node["inner"][1] if c != 0 else node["inner"][2]
+            if self._node_int_type(branch) is None:
+                return None
+            v = self._eval_const_int(branch)
+            return self._wrap_node_int(v, node) if v is not None else None
+        if kind == "UnaryExprOrTypeTraitExpr":
+            if node.get("name") == "sizeof":
+                return self._eval_sizeof(node)
         return None
 
     def _encode_const_init(self, ty: Dict[str, Any], init_node: Optional[Dict[str, Any]]) -> List[int]:
         sz = self.sizeof_ty(ty)
         if init_node is None:
             return []
+        if init_node.get("kind") == "ImplicitValueInitExpr":
+            return [0] * sz
         if ty["kind"] == "int":
+            if init_node.get("kind") == "InitListExpr":
+                elems, filler = self._init_list_elems(init_node)
+                inner = elems[0] if elems else filler
+                return self._encode_const_init(ty, inner) if inner is not None else [0] * sz
             val = self._eval_const_int(init_node)
             if val is None:
                 raise ValueError(f"Non-constant global/static int initializer: {init_node.get('kind')!r}")
             it = ty["intType"]
             width = INT_SIZES[it["rank"]]
             fmt = STRUCT_PACK_FMTS[(it["signedness"], width)]
-            if it["signedness"] == "unsigned":
-                val = val % (1 << (8 * width))
+            val = self._wrap_int_type(val, it)
             return list(struct.pack(fmt, val))
         if ty["kind"] == "array" and ty["len"] is not None:
             out: List[int] = []
             if init_node.get("kind") == "InitListExpr":
-                elems = init_node.get("inner", [])
+                elems, filler = self._init_list_elems(init_node)
                 esz = self.sizeof_ty(ty["elem"])
                 for i in range(ty["len"]):
-                    if i < len(elems):
-                        out.extend(self._encode_const_init(ty["elem"], elems[i]))
+                    elem_node = elems[i] if i < len(elems) else filler
+                    if elem_node is not None:
+                        out.extend(self._encode_const_init(ty["elem"], elem_node))
                     else:
                         out.extend([0] * esz)
                 return out
             raise ValueError(f"Unsupported global/static array initializer: {init_node.get('kind')!r}")
         if ty["kind"] == "ptr":
-            if init_node.get("kind") in ("ImplicitCastExpr", "CStyleCastExpr"):
-                if init_node.get("castKind") == "NullToPointer":
-                    return [0] * 8
-                v = self._eval_const_int(init_node["inner"][0])
-                if v == 0:
-                    return [0] * 8
+            if self._is_const_null_ptr(init_node):
+                return [0] * 8
             raise ValueError(f"Unsupported non-null constant pointer initializer: {init_node.get('kind')!r}")
         raise ValueError(f"Unsupported constant initializer for type {ty!r}")
 
@@ -631,6 +935,14 @@ class Converter:
             self._collect_labels(c)
 
     def convert_fun(self, node: Dict[str, Any]) -> None:
+        prev_shadowed = self.shadowed_tags
+        self.shadowed_tags = set()
+        try:
+            self._convert_fun_inner(node)
+        finally:
+            self.shadowed_tags = prev_shadowed
+
+    def _convert_fun_inner(self, node: Dict[str, Any]) -> None:
         self.cur_fn_name = node["name"]
         self.label_names = {}
         params = []
@@ -665,8 +977,20 @@ class Converter:
             ty, _ = self.parse_qual_type(node["argType"])
             return self.sizeof_ty(ty)
         if node.get("inner"):
+            op = node["inner"][0]
+            while isinstance(op, dict) and op.get("kind") == "ParenExpr" and op.get("inner"):
+                op = op["inner"][0]
+            allow_shadowed = False
+            if isinstance(op, dict) and op.get("kind") == "DeclRefExpr":
+                ref = op.get("referencedDecl", {})
+                ref_id = ref.get("id", "")
+                if ref.get("kind") == "VarDecl" and (
+                    ref_id in self.global_id_map
+                    or (ref.get("name") in self.global_types and ref_id not in self.decl_ids)
+                ):
+                    allow_shadowed = True
             ty, _ = self.parse_qual_type(node["inner"][0]["type"])
-            return self.sizeof_ty(ty)
+            return self.sizeof_ty(ty, allow_shadowed=allow_shadowed)
         raise ValueError("sizeof node missing argType and operand")
 
     def _attach_malloc_plan(self, inner: Dict[str, Any], dst_ptr_ty: Dict[str, Any]) -> Dict[str, Any]:
@@ -688,7 +1012,11 @@ class Converter:
         return inner
 
     def _mk_zero(self, ty: Dict[str, Any]) -> Dict[str, Any]:
-        return {"k": "intLit", "ty": ty["intType"], "v": "0"}
+        if ty["kind"] == "ptr":
+            return {"k": "nullLit", "pt": ty["pointee"]}
+        if ty["kind"] == "int":
+            return {"k": "intLit", "ty": ty["intType"], "v": "0"}
+        raise ValueError(f"Unsupported zero value for type: {ty!r}")
 
     def _mk_to_bool(self, expr_node: Dict[str, Any]) -> Dict[str, Any]:
         ty, _ = self.parse_qual_type(expr_node["type"])
@@ -704,12 +1032,24 @@ class Converter:
         kind = node.get("kind")
         if kind == "ParenExpr":
             return self.convert_expr(node["inner"][0], discard_val=discard_val)
+        if kind == "ConstantExpr":
+            return self.convert_expr(node["inner"][0], discard_val=discard_val)
         if kind == "IntegerLiteral":
             t, _ = self.parse_qual_type(node["type"])
             return {"k": "intLit", "ty": t["intType"], "v": str(node["value"])}
         if kind == "CharacterLiteral":
             t, _ = self.parse_qual_type(node["type"])
-            return {"k": "intLit", "ty": t["intType"], "v": str(node["value"])}
+            v = self._wrap_int_type(int(node["value"]), t["intType"])
+            return {"k": "intLit", "ty": t["intType"], "v": str(v)}
+        if kind == "ImplicitValueInitExpr":
+            t, _ = self.parse_qual_type(node["type"])
+            return self._mk_zero(t)
+        if kind == "InitListExpr":
+            t, _ = self.parse_qual_type(node["type"])
+            if t["kind"] in ("int", "ptr"):
+                elems, filler = self._init_list_elems(node)
+                inner = elems[0] if elems else filler
+                return self.convert_expr(inner, discard_val=discard_val) if inner is not None else self._mk_zero(t)
         if kind == "UnaryExprOrTypeTraitExpr":
             if node.get("name") == "sizeof":
                 sz = self._eval_sizeof(node)
@@ -717,6 +1057,13 @@ class Converter:
             raise ValueError(f"Unsupported type trait expr: {node.get('name')!r}")
         if kind == "DeclRefExpr":
             ref = node["referencedDecl"]
+            if ref["kind"] == "EnumConstantDecl":
+                ref_id = ref.get("id", "")
+                if ref_id not in self.enum_consts:
+                    raise ValueError(f"Unknown enum constant {ref.get('name')!r}")
+                t, _ = self.parse_qual_type(node["type"])
+                val = self._wrap_int_type(self.enum_consts[ref_id], t["intType"])
+                return {"k": "intLit", "ty": t["intType"], "v": str(val)}
             if ref["kind"] == "FunctionDecl":
                 return {"k": "funRef", "name": ref["name"]}
             ref_id = ref.get("id", "")
@@ -734,7 +1081,9 @@ class Converter:
             dst, _ = self.parse_qual_type(node["type"])
             if ck == "NullToPointer":
                 pt = dst["pointee"] if dst["kind"] == "ptr" else {"kind": "void"}
-                return {"k": "nullLit", "pt": pt}
+                if self._is_const_null_ptr(node):
+                    return {"k": "nullLit", "pt": pt}
+                return {"k": "seq", "e1": self.convert_expr(src_node), "e2": {"k": "nullLit", "pt": pt}}
             if ck == "PointerToBoolean":
                 inner = self.convert_expr(src_node)
                 src_ty, _ = self.parse_qual_type(src_node["type"])
@@ -742,6 +1091,8 @@ class Converter:
                 return {"k": "ptrCmp", "op": "ne", "e1": inner, "e2": {"k": "nullLit", "pt": pt}}
             if ck == "IntegralToBoolean":
                 inner = self.convert_expr(src_node)
+                if dst["kind"] == "int":
+                    return {"k": "castInt", "dst": dst["intType"], "e": inner}
                 src_ty, _ = self.parse_qual_type(src_node["type"])
                 return {"k": "binOp", "op": "ne", "ty": src_ty["intType"], "e1": inner, "e2": self._mk_zero(src_ty)}
             if ck == "FunctionToPointerDecay":
@@ -765,7 +1116,9 @@ class Converter:
             dst, _ = self.parse_qual_type(node["type"])
             if ck == "NullToPointer":
                 pt = dst["pointee"] if dst["kind"] == "ptr" else {"kind": "void"}
-                return {"k": "nullLit", "pt": pt}
+                if self._is_const_null_ptr(node):
+                    return {"k": "nullLit", "pt": pt}
+                return {"k": "seq", "e1": self.convert_expr(src_node), "e2": {"k": "nullLit", "pt": pt}}
             if ck == "PointerToBoolean":
                 inner = self.convert_expr(src_node)
                 src_ty, _ = self.parse_qual_type(src_node["type"])
@@ -773,6 +1126,8 @@ class Converter:
                 return {"k": "ptrCmp", "op": "ne", "e1": inner, "e2": {"k": "nullLit", "pt": pt}}
             if ck == "IntegralToBoolean":
                 inner = self.convert_expr(src_node)
+                if dst["kind"] == "int":
+                    return {"k": "castInt", "dst": dst["intType"], "e": inner}
                 src_ty, _ = self.parse_qual_type(src_node["type"])
                 return {"k": "binOp", "op": "ne", "ty": src_ty["intType"], "e1": inner, "e2": self._mk_zero(src_ty)}
             inner = self.convert_expr(src_node)
@@ -960,39 +1315,157 @@ class Converter:
                 return ref.get("name")
         return None
 
-    def _desugar_local_init(self, did: int, ty: Dict[str, Any], init_node: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
-        if init_node.get("kind") == "InitListExpr":
-            extras: List[Dict[str, Any]] = []
-            elems = init_node.get("inner", [])
-            if ty["kind"] == "array" and ty["len"] is not None:
-                for i in range(ty["len"]):
-                    val = self.convert_expr(elems[i]) if i < len(elems) else self._mk_zero(ty["elem"])
+    def _type_has_const(self, ty: Dict[str, Any]) -> bool:
+        if ty["kind"] == "array":
+            return self._type_has_const(ty["elem"])
+        if ty["kind"] == "struct":
+            td = self.tag_map.get(ty["tag"])
+            if td is not None:
+                return any(fd.get("isConst", False) or self._type_has_const(fd["ty"]) for fd in td["fields"])
+        return False
+
+    def _try_const_init_expr(self, ty: Dict[str, Any], init_node: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        if init_node is None or init_node.get("kind") == "ImplicitValueInitExpr":
+            return self._mk_const_zero_expr(ty)
+        if ty["kind"] == "int":
+            if init_node.get("kind") == "InitListExpr":
+                elems, filler = self._init_list_elems(init_node)
+                return self._try_const_init_expr(ty, elems[0] if elems else filler)
+            val = self._eval_const_int(init_node)
+            if val is None:
+                raise ValueError(f"Non-constant initializer in const-qualified aggregate: {init_node.get('kind')!r}")
+            it = ty["intType"]
+            val = self._wrap_int_type(val, it)
+            return {"k": "intLit", "ty": it, "v": str(val)}
+        if ty["kind"] == "ptr":
+            if self._is_const_null_ptr(init_node):
+                return {"k": "nullLit", "pt": ty["pointee"]}
+            raise ValueError(f"Non-null constant pointer initializer in const-qualified aggregate: {init_node.get('kind')!r}")
+        if ty["kind"] == "array" and ty["len"] is not None:
+            if init_node.get("kind") != "InitListExpr":
+                raise ValueError(f"Expected InitListExpr for const array, got {init_node.get('kind')!r}")
+            elems, filler = self._init_list_elems(init_node)
+            return {
+                "k": "constArray",
+                "elems": [self._try_const_init_expr(ty["elem"], elems[i] if i < len(elems) else filler) for i in range(ty["len"])],
+            }
+        if ty["kind"] == "struct":
+            td = self.tag_map.get(ty["tag"])
+            if td is None or init_node.get("kind") != "InitListExpr":
+                raise ValueError(f"Expected InitListExpr for const struct {ty['tag']!r}, got {init_node.get('kind')!r}")
+            elems, filler = self._init_list_elems(init_node)
+            return {
+                "k": "constStruct",
+                "fields": [self._try_const_init_expr(fd["ty"], elems[i] if i < len(elems) else filler) for i, fd in enumerate(td["fields"])],
+            }
+        raise ValueError(f"Unsupported const-qualified aggregate element type: {ty!r}")
+
+    def _mk_const_zero_expr(self, ty: Dict[str, Any]) -> Dict[str, Any]:
+        if ty["kind"] == "int":
+            return {"k": "intLit", "ty": ty["intType"], "v": "0"}
+        if ty["kind"] == "ptr":
+            return {"k": "nullLit", "pt": ty["pointee"]}
+        if ty["kind"] == "array" and ty["len"] is not None:
+            return {"k": "constArray", "elems": [self._mk_const_zero_expr(ty["elem"]) for _ in range(ty["len"])]}
+        if ty["kind"] == "struct":
+            td = self.tag_map.get(ty["tag"])
+            if td is not None:
+                return {"k": "constStruct", "fields": [self._mk_const_zero_expr(fd["ty"]) for fd in td["fields"]]}
+        raise ValueError(f"Unsupported zero const aggregate type: {ty!r}")
+
+    def _desugar_agg_stores(self, base_addr: Dict[str, Any], ty: Dict[str, Any], init_node: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        extras: List[Dict[str, Any]] = []
+        if ty["kind"] == "array" and ty["len"] is not None:
+            if init_node is not None and init_node.get("kind") == "InitListExpr":
+                elems, filler = self._init_list_elems(init_node)
+            else:
+                elems, filler = [], None
+            for i in range(ty["len"]):
+                elem_node = elems[i] if i < len(elems) else filler
+                addr = {
+                    "k": "arrayShift",
+                    "base": {"k": "arrayDecay", "e": base_addr},
+                    "idx": {"k": "intLit", "ty": INT_TY["intType"], "v": str(i)},
+                }
+                if elem_node is None or elem_node.get("kind") == "ImplicitValueInitExpr":
+                    if ty["elem"]["kind"] in ("array", "struct"):
+                        extras.extend(self._desugar_agg_stores(addr, ty["elem"], None))
+                    else:
+                        extras.append({"k": "expr", "e": {"k": "store", "ty": ty["elem"], "addr": addr, "val": self._mk_zero(ty["elem"])}})
+                elif ty["elem"]["kind"] in ("array", "struct") and elem_node.get("kind") == "InitListExpr":
+                    extras.extend(self._desugar_agg_stores(addr, ty["elem"], elem_node))
+                else:
+                    extras.append({"k": "expr", "e": {"k": "store", "ty": ty["elem"], "addr": addr, "val": self.convert_expr(elem_node)}})
+            return extras
+        if ty["kind"] == "struct":
+            td = self.tag_map.get(ty["tag"])
+            if td is not None:
+                if init_node is not None and init_node.get("kind") == "InitListExpr":
+                    elems, filler = self._init_list_elems(init_node)
+                else:
+                    elems, filler = [], None
+                for i, fd in enumerate(td["fields"]):
+                    elem_node = elems[i] if i < len(elems) else filler
                     addr = {
-                        "k": "arrayShift",
-                        "base": {"k": "arrayDecay", "e": {"k": "varAddr", "decl": did}},
-                        "idx": {"k": "intLit", "ty": INT_TY["intType"], "v": str(i)},
+                        "k": "memberShift",
+                        "base": base_addr,
+                        "tag": ty["tag"],
+                        "fld": fd["name"],
                     }
-                    extras.append({"k": "expr", "e": {"k": "store", "ty": ty["elem"], "addr": addr, "val": val}})
-                return None, extras
-            if ty["kind"] == "struct":
-                td = self.tag_map.get(ty["tag"])
-                if td is not None:
-                    for i, fd in enumerate(td["fields"]):
-                        val = self.convert_expr(elems[i]) if i < len(elems) else self._mk_zero(fd["ty"])
-                        addr = {
-                            "k": "memberShift",
-                            "base": {"k": "varAddr", "decl": did},
-                            "tag": ty["tag"],
-                            "fld": fd["name"],
-                        }
-                        extras.append({"k": "expr", "e": {"k": "store", "ty": fd["ty"], "addr": addr, "val": val}})
-                    return None, extras
-            raise ValueError(f"Unsupported local InitListExpr for type {ty!r}")
+                    if elem_node is None or elem_node.get("kind") == "ImplicitValueInitExpr":
+                        if fd["ty"]["kind"] in ("array", "struct"):
+                            extras.extend(self._desugar_agg_stores(addr, fd["ty"], None))
+                        else:
+                            extras.append({"k": "expr", "e": {"k": "store", "ty": fd["ty"], "addr": addr, "val": self._mk_zero(fd["ty"])}})
+                    elif fd["ty"]["kind"] in ("array", "struct") and elem_node.get("kind") == "InitListExpr":
+                        extras.extend(self._desugar_agg_stores(addr, fd["ty"], elem_node))
+                    else:
+                        extras.append({"k": "expr", "e": {"k": "store", "ty": fd["ty"], "addr": addr, "val": self.convert_expr(elem_node)}})
+                return extras
+        raise ValueError(f"Unsupported local InitListExpr for type {ty!r}")
+
+    def _desugar_local_init(self, did: int, ty: Dict[str, Any], init_node: Dict[str, Any], is_const: bool = False) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
+        if init_node.get("kind") == "InitListExpr":
+            if ty["kind"] in ("int", "ptr"):
+                return self.convert_expr(init_node), []
+            if is_const or self._type_has_const(ty):
+                return self._try_const_init_expr(ty, init_node), []
+            return None, self._desugar_agg_stores({"k": "varAddr", "decl": did}, ty, init_node)
         return self.convert_expr(init_node), []
+
+    def _collect_local_record_tags(self, node: Any, enclosing_fields: Optional[List[Dict[str, Any]]] = None) -> None:
+        if isinstance(node, dict):
+            if node.get("kind") == "RecordDecl":
+                rname = node.get("name")
+                if rname:
+                    if enclosing_fields is None:
+                        self.shadowed_tags.add(rname)
+                    else:
+                        pat = re.compile(rf"\b(?:struct|union)\s+{re.escape(rname)}\b")
+                        fnptr_pat = re.compile(r"\(\s*\*.*\)\s*\(")
+                        if any(
+                            pat.search(f.get("type", {}).get("qualType", ""))
+                            and not fnptr_pat.search(f.get("type", {}).get("qualType", ""))
+                            for f in enclosing_fields
+                        ):
+                            self.shadowed_tags.add(rname)
+                fields = [c for c in node.get("inner", []) if isinstance(c, dict) and c.get("kind") == "FieldDecl"]
+                for child in node.get("inner", []):
+                    self._collect_local_record_tags(child, enclosing_fields=fields)
+                return
+            for child in node.get("inner", []):
+                self._collect_local_record_tags(child, enclosing_fields=enclosing_fields)
+            for child in node.get("array_filler", []):
+                self._collect_local_record_tags(child, enclosing_fields=enclosing_fields)
+        elif isinstance(node, list):
+            for item in node:
+                self._collect_local_record_tags(item, enclosing_fields=enclosing_fields)
 
     def convert_decl_stmt(self, node: Dict[str, Any]) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
         for v in node.get("inner", []):
+            self._reject_vlas(v)
+            self._collect_local_record_tags(v)
             if v.get("kind") != "VarDecl":
                 continue
             ty, is_const = self.parse_qual_type(v["type"])
@@ -1006,7 +1479,7 @@ class Converter:
             init_expr = None
             extras: List[Dict[str, Any]] = []
             if v.get("inner"):
-                init_expr, extras = self._desugar_local_init(did, ty, v["inner"][0])
+                init_expr, extras = self._desugar_local_init(did, ty, v["inner"][0], is_const=is_const)
             out.append({
                 "k": "decl",
                 "declId": did,
@@ -1034,9 +1507,17 @@ class Converter:
         if kind == "CompoundStmt":
             sid = self.next_scope
             self.next_scope += 1
-            return {"k": "block", "scopeId": sid, "stmts": self.convert_stmt_list(node.get("inner", []))}
+            prev_shadowed = self.shadowed_tags
+            self.shadowed_tags = set(prev_shadowed)
+            try:
+                stmts = self.convert_stmt_list(node.get("inner", []))
+            finally:
+                self.shadowed_tags = prev_shadowed
+            return {"k": "block", "scopeId": sid, "stmts": stmts}
         if kind == "DeclStmt":
             decls = self.convert_decl_stmt(node)
+            if len(decls) == 0:
+                return {"k": "skip"}
             if len(decls) == 1:
                 return decls[0]
             sid = self.next_scope
@@ -1074,15 +1555,28 @@ class Converter:
             step_node = inner[3] if len(inner) > 3 and inner[3] else None
             body_node = inner[-1]
             init_stmt = None
+            pre_decls: Optional[List[Dict[str, Any]]] = None
             if init_node is not None and init_node.get("kind") != "NullStmt":
-                init_stmt = self.convert_stmt(init_node)
-            return {
+                if init_node.get("kind") == "DeclStmt":
+                    decls = self.convert_decl_stmt(init_node)
+                    if len(decls) == 1:
+                        init_stmt = decls[0]
+                    else:
+                        pre_decls = decls
+                else:
+                    init_stmt = self.convert_stmt(init_node)
+            loop_stmt: Dict[str, Any] = {
                 "k": "for",
                 "init": init_stmt,
                 "cond": self.convert_expr(cond_node) if cond_node else None,
                 "step": self.convert_expr(step_node, discard_val=True) if step_node else None,
                 "body": self.convert_stmt(body_node),
             }
+            if pre_decls is not None:
+                sid = self.next_scope
+                self.next_scope += 1
+                return {"k": "block", "scopeId": sid, "stmts": pre_decls + [loop_stmt]}
+            return loop_stmt
         if kind == "BreakStmt":
             return {"k": "break"}
         if kind == "ContinueStmt":

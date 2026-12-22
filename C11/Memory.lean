@@ -2141,4 +2141,253 @@ theorem readBytesFromHeap_writeBytesToHeap {h : ByteHeapF (Option MemByte)}
   have hsub : start + i - start = i := by omega
   simp [hsub, hi]
 
+theorem writeBytesToHeap_nil (h : ByteHeapF (Option MemByte)) (aid : AllocId) (start : Nat) :
+    writeBytesToHeap h aid start [] = h := rfl
+
+theorem tombstoneBytesInHeap_zero (h : ByteHeapF (Option MemByte)) (aid : AllocId) (start : Nat) :
+    tombstoneBytesInHeap h aid start 0 = h := rfl
+
+theorem readBytesFromHeap_zero (h : ByteHeapF (Option MemByte)) (aid : AllocId) (start : Nat) :
+    readBytesFromHeap h aid start 0 = some [] := rfl
+
+theorem readBytesFromHeap_writeBytesToHeap_len {h : ByteHeapF (Option MemByte)}
+    {aid : AllocId} {start n : Nat} {bs : List MemByte} (hn : n = bs.length) :
+    readBytesFromHeap (writeBytesToHeap h aid start bs) aid start n = some bs := by
+  subst hn
+  exact readBytesFromHeap_writeBytesToHeap
+
+theorem readBytesFromHeap_split (h : ByteHeapF (Option MemByte)) (aid : AllocId)
+    (start m n : Nat) :
+    readBytesFromHeap h aid start (m + n) =
+      (readBytesFromHeap h aid start m).bind (fun xs =>
+        (readBytesFromHeap h aid (start + m) n).map (xs ++ ·)) := by
+  induction m generalizing start with
+  | zero =>
+    simp only [Nat.zero_add, Nat.add_zero, readBytesFromHeap_zero, Option.bind_some,
+      List.nil_append]
+    cases readBytesFromHeap h aid start n <;> rfl
+  | succ m ih =>
+    have hadd : m + 1 + n = (m + n) + 1 := by omega
+    rw [hadd]
+    simp only [readBytesFromHeap]
+    cases hg : h.get? ⟨aid, start⟩ with
+    | none => simp
+    | some ob =>
+      cases ob with
+      | none => simp
+      | some b =>
+        simp only [ih (start + 1)]
+        have hidx : start + 1 + m = start + (m + 1) := by omega
+        rw [hidx]
+        cases readBytesFromHeap h aid (start + 1) m with
+        | none => simp
+        | some xs =>
+          cases readBytesFromHeap h aid (start + (m + 1)) n <;> simp
+
+theorem readBytesFromHeap_writeBytesToHeap_inside {h : ByteHeapF (Option MemByte)}
+    {aid : AllocId} {w s n : Nat} {bs : List MemByte}
+    (hlo : w ≤ s) (hhi : s + n ≤ w + bs.length) :
+    readBytesFromHeap (writeBytesToHeap h aid w bs) aid s n =
+      some ((bs.drop (s - w)).take n) := by
+  let sub := (bs.drop (s - w)).take n
+  have hlen : sub.length = n := by
+    simp only [sub, List.length_take, List.length_drop]
+    omega
+  rw [show readBytesFromHeap (writeBytesToHeap h aid w bs) aid s n =
+      readBytesFromHeap (writeBytesToHeap h aid w bs) aid s sub.length from by rw [hlen]]
+  change readBytesFromHeap (writeBytesToHeap h aid w bs) aid s sub.length = some sub
+  apply readBytesFromHeap_eq
+  intro i hi
+  rw [get?_writeBytesToHeap]
+  have hi' : i < n := by omega
+  have hcond : (⟨aid, s + i⟩ : ByteLoc).aid = aid ∧
+      w ≤ (⟨aid, s + i⟩ : ByteLoc).off ∧
+      (⟨aid, s + i⟩ : ByteLoc).off < w + bs.length :=
+    ⟨rfl, by dsimp; omega, by dsimp; omega⟩
+  rw [ite_eq_left hcond]
+  have hsub : s + i - w = (s - w) + i := by omega
+  have hlt : (s - w) + i < bs.length := by omega
+  dsimp only
+  rw [hsub]
+  simp [sub, List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem hlt,
+    List.getElem_take, List.getElem_drop]
+
+theorem readBytesFromHeap_writeBytesToHeap_disjoint' {h : ByteHeapF (Option MemByte)}
+    {aid1 aid2 : AllocId} {off1 off2 n : Nat} {bs : List MemByte}
+    (hdisj : aid1 ≠ aid2 ∨ off1 + n ≤ off2 ∨ off2 + bs.length ≤ off1 ∨ bs.length = 0) :
+    readBytesFromHeap (writeBytesToHeap h aid2 off2 bs) aid1 off1 n =
+      readBytesFromHeap h aid1 off1 n := by
+  induction n generalizing off1 with
+  | zero => rfl
+  | succ n ih =>
+    have hcell : (writeBytesToHeap h aid2 off2 bs).get? ⟨aid1, off1⟩ = h.get? ⟨aid1, off1⟩ := by
+      rw [get?_writeBytesToHeap]
+      have hneg : ¬ (aid1 = aid2 ∧ off2 ≤ off1 ∧ off1 < off2 + bs.length) := by
+        rintro ⟨rfl, h1, h2⟩
+        rcases hdisj with hne | hle | hge | h0
+        · exact hne rfl
+        · omega
+        · omega
+        · omega
+      exact ite_eq_right hneg
+    have hdisj' : aid1 ≠ aid2 ∨ (off1 + 1) + n ≤ off2 ∨ off2 + bs.length ≤ off1 + 1 ∨ bs.length = 0 := by
+      rcases hdisj with hne | hle | hge | h0
+      · exact Or.inl hne
+      · exact Or.inr (Or.inl (by omega))
+      · exact Or.inr (Or.inr (Or.inl (by omega)))
+      · exact Or.inr (Or.inr (Or.inr h0))
+    simp only [readBytesFromHeap, hcell, ih hdisj']
+
+theorem readBytesFromHeap_writeBytesToHeap_overlap {h : ByteHeapF (Option MemByte)}
+    {aid : AllocId} {w s n L U : Nat} {bs : List MemByte}
+    (hl : L = max s w) (hu : U = min (s + n) (w + bs.length)) (hit : L < U) :
+    readBytesFromHeap (writeBytesToHeap h aid w bs) aid s n =
+      (readBytesFromHeap h aid s (L - s)).bind (fun xs =>
+        (readBytesFromHeap h aid U (s + n - U)).map (fun ys =>
+          xs ++ (((bs.drop (L - w)).take (U - L)) ++ ys))) := by
+  have hn : n = (L - s) + ((U - L) + (s + n - U)) := by omega
+  rw [show readBytesFromHeap (writeBytesToHeap h aid w bs) aid s n =
+      readBytesFromHeap (writeBytesToHeap h aid w bs) aid s ((L - s) + ((U - L) + (s + n - U)))
+      from by rw [← hn]]
+  rw [readBytesFromHeap_split]
+  have hdisjL : readBytesFromHeap (writeBytesToHeap h aid w bs) aid s (L - s) =
+      readBytesFromHeap h aid s (L - s) := by
+    by_cases hsw : s ≤ w
+    · exact readBytesFromHeap_writeBytesToHeap_disjoint' (Or.inr (Or.inl (by omega)))
+    · have h0 : L - s = 0 := by omega
+      rw [h0, readBytesFromHeap_zero, readBytesFromHeap_zero]
+  rw [hdisjL]
+  cases hleft : readBytesFromHeap h aid s (L - s) with
+  | none => rfl
+  | some xs =>
+    simp only [Option.bind_some]
+    have hsm : s + (L - s) = L := by omega
+    rw [hsm, readBytesFromHeap_split]
+    have hins : readBytesFromHeap (writeBytesToHeap h aid w bs) aid L (U - L) =
+        some ((bs.drop (L - w)).take (U - L)) :=
+      readBytesFromHeap_writeBytesToHeap_inside (by omega) (by omega)
+    rw [hins]
+    simp only [Option.bind_some]
+    have hlu : L + (U - L) = U := by omega
+    rw [hlu]
+    have hdisjR : readBytesFromHeap (writeBytesToHeap h aid w bs) aid U (s + n - U) =
+        readBytesFromHeap h aid U (s + n - U) := by
+      by_cases hwe : w + bs.length ≤ s + n
+      · exact readBytesFromHeap_writeBytesToHeap_disjoint' (Or.inr (Or.inr (Or.inl (by omega))))
+      · have h0 : s + n - U = 0 := by omega
+        rw [h0, readBytesFromHeap_zero, readBytesFromHeap_zero]
+    rw [hdisjR]
+    cases readBytesFromHeap h aid U (s + n - U) <;> simp
+
+theorem readBytesFromHeap_tombstone_disjoint {h : ByteHeapF (Option MemByte)}
+    {aid1 aid2 : AllocId} {w s n k : Nat}
+    (hdisj : aid1 ≠ aid2 ∨ s + n ≤ w ∨ w + k ≤ s ∨ k = 0) :
+    readBytesFromHeap (tombstoneBytesInHeap h aid2 w k) aid1 s n =
+      readBytesFromHeap h aid1 s n := by
+  induction n generalizing s with
+  | zero => rfl
+  | succ n ih =>
+    have hcell : (tombstoneBytesInHeap h aid2 w k).get? ⟨aid1, s⟩ = h.get? ⟨aid1, s⟩ := by
+      rw [get?_tombstoneBytesInHeap]
+      have hneg : ¬ (aid1 = aid2 ∧ w ≤ s ∧ s < w + k) := by
+        rintro ⟨rfl, h1, h2⟩
+        rcases hdisj with hne | hle | hge | h0
+        · exact hne rfl
+        · omega
+        · omega
+        · omega
+      exact ite_eq_right hneg
+    have hdisj' : aid1 ≠ aid2 ∨ (s + 1) + n ≤ w ∨ w + k ≤ s + 1 ∨ k = 0 := by
+      rcases hdisj with hne | hle | hge | h0
+      · exact Or.inl hne
+      · exact Or.inr (Or.inl (by omega))
+      · exact Or.inr (Or.inr (Or.inl (by omega)))
+      · exact Or.inr (Or.inr (Or.inr h0))
+    simp only [readBytesFromHeap, hcell, ih hdisj']
+
+theorem readBytesFromHeap_tombstone_hit {h : ByteHeapF (Option MemByte)}
+    {aid : AllocId} {w s n k : Nat}
+    (hhit : max s w < min (s + n) (w + k)) :
+    readBytesFromHeap (tombstoneBytesInHeap h aid w k) aid s n = none := by
+  let L := max s w
+  have hn : n = (L - s) + ((s + n - (L + 1)) + 1) := by omega
+  rw [show readBytesFromHeap (tombstoneBytesInHeap h aid w k) aid s n =
+      readBytesFromHeap (tombstoneBytesInHeap h aid w k) aid s ((L - s) + ((s + n - (L + 1)) + 1))
+      from by rw [← hn]]
+  rw [readBytesFromHeap_split]
+  have hsm : s + (L - s) = L := by omega
+  rw [hsm]
+  have hcell : (tombstoneBytesInHeap h aid w k).get? ⟨aid, L⟩ = some none := by
+    rw [get?_tombstoneBytesInHeap]
+    have hcond : (⟨aid, L⟩ : ByteLoc).aid = aid ∧
+        w ≤ (⟨aid, L⟩ : ByteLoc).off ∧ (⟨aid, L⟩ : ByteLoc).off < w + k :=
+      ⟨rfl, by dsimp [L]; omega, by dsimp [L]; omega⟩
+    exact ite_eq_left hcond
+  have hnone : readBytesFromHeap (tombstoneBytesInHeap h aid w k) aid L ((s + n - (L + 1)) + 1) = none := by
+    simp only [readBytesFromHeap, hcell]
+  rw [hnone]
+  cases readBytesFromHeap (tombstoneBytesInHeap h aid w k) aid s (L - s) <;> rfl
+
+theorem decodePtrTyped_encodePtr (τ : CType) (p : PtrVal) :
+    decodePtrTyped τ (encodePtr p) = some (.specified (.ptr p)) := by
+  simp [encodePtr, decodePtrTyped, List.range_succ]
+
+theorem getElem?_encodePtr (p : PtrVal) (i : Nat) :
+    (encodePtr p)[i]? = if i < 8 then some (.ptrFrag p i) else none := by
+  simp only [encodePtr, List.getElem?_map]
+  by_cases hi : i < 8
+  · rw [List.getElem?_range hi, ite_eq_left hi]; rfl
+  · rw [List.getElem?_eq_none (by simp; omega), ite_eq_right hi]; rfl
+
+theorem checkEffectiveRead_of_strict_ok {te : TagEnv} {strict : Bool} {m : MemState}
+    {aid : AllocId} {path : ObjPath} {off : Nat} {τ : CType}
+    (h : checkEffectiveRead te true m aid path off τ = .ok ()) :
+    checkEffectiveRead te strict m aid path off τ = .ok () := by
+  cases strict
+  · simp [checkEffectiveRead]
+  · exact h
+
+theorem checkEffectiveWrite_of_strict_ok {te : TagEnv} {strict : Bool} {m : MemState}
+    {aid : AllocId} {am : AllocMeta} {path : ObjPath} {off : Nat} {τ : CType}
+    {eff' : EffTypeState}
+    (h : checkEffectiveWrite te true m aid am path off τ = .ok eff') :
+    checkEffectiveWrite te strict m aid am path off τ = .ok eff' := by
+  cases strict
+  · unfold checkEffectiveWrite at h ⊢
+    cases hg : m.effective.get? aid with
+    | none => rw [hg] at h; cases h
+    | some cur =>
+      rw [hg] at h
+      by_cases hc : isCharacterType τ = true
+      · simp [hc] at h ⊢; exact h
+      · simp only [hc, Bool.false_eq_true, ↓reduceIte] at h ⊢
+        cases cur with
+        | declared root =>
+          dsimp only at h ⊢
+          by_cases hr : resolveEffSubobj te root path off τ = true
+          · simp [hr] at h ⊢; exact h
+          · simp [hr] at h
+        | untyped =>
+          dsimp only at h ⊢
+          by_cases hp : (path.isEmpty && off == 0) = true
+          · simp [hp] at h ⊢; exact h
+          · simp [hp] at h ⊢
+        | planned root =>
+          dsimp only at h ⊢
+          by_cases hp : (path.isEmpty && off == 0) = true
+          · simp [hp] at h ⊢; exact h
+          · simp [hp] at h ⊢
+            by_cases hr : resolveEffSubobj te root path off τ = true
+            · simp [hr] at h ⊢; exact h
+            · simp [hr] at h
+        | established root =>
+          dsimp only at h ⊢
+          by_cases hp : (path.isEmpty && off == 0 && τ != root) = true
+          · simp [hp] at h ⊢; exact h
+          · simp [hp] at h ⊢
+            by_cases hr : resolveEffSubobj te root path off τ = true
+            · simp [hr] at h ⊢; exact h
+            · simp [hr] at h
+  · exact h
+
 end C11

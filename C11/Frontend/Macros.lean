@@ -389,6 +389,8 @@ partial def qRawExpr : RawExpr → MacroM Lean.Term
   | .call fn args sig => do
     let qSig ← qOption (qPair qCType (qList qCType)) sig
     `(C11.Frontend.RawExpr.call $(← qRawExpr fn) $(← qList qRawExpr args) $qSig)
+  | .constStruct fields => do `(C11.Frontend.RawExpr.constStruct $(← qList qRawExpr fields))
+  | .constArray elems => do `(C11.Frontend.RawExpr.constArray $(← qList qRawExpr elems))
   | .span s e => do `(C11.Frontend.RawExpr.span $(← qSpan s) $(← qRawExpr e))
 
 partial def qRawStmt : RawStmt → MacroM Lean.Term

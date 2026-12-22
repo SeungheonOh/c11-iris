@@ -60,6 +60,11 @@ elab "c11_step" : tactic => do
         | some ``C11.Term.ite
         | some ``C11.Term.seq =>
           tryTac (← `(tactic| (iapply C11.IrisLogic.wpΔ_step_det_pure rfl (by intro r h; cases h) (fun _ _ _ => rfl); iintro !>; c11_norm)))
+        | some ``C11.Term.globalAddr =>
+          tryTac (← `(tactic| (first
+            | (iapply C11.IrisLogic.wpΔ_term_globalAddr _ _ _ _ (by assumption); iintro !>; c11_norm)
+            | (iapply C11.IrisLogic.wpΔ_term_globalAddr _ _ _ _ (by rfl); iintro !>; c11_norm)
+            | (iapply C11.IrisLogic.wpΔ_term_globalAddr _ _ _ _ (by simp only [*]; rfl); iintro !>; c11_norm))))
         | some ``C11.Term.localAddr =>
           withFunLookup G (e.getArg! 0) do
             tryTac (← `(tactic| (first
@@ -82,11 +87,15 @@ elab "c11_step" : tactic => do
               iapply C11.IrisLogic.wpΔ_resume_binOpJoin _ _ _ _ _ _ _ (by simp [C11.evalTermBinOp, C11.valAsInt?, Val.ofInt]; rfl)
               iintro !>; c11_norm)))
           | some ``C11.EItem.unOp =>
-            tryTac (← `(tactic| (iapply C11.IrisLogic.wpΔ_resume_unOp _ _ _ _ _ _ (fun _ => by decide); iintro !>; c11_norm)))
+            if !(e.getArg! 1).hasFVar && !(ei.getArg! 1).hasFVar then
+              tryTac (← `(tactic| (iapply C11.IrisLogic.wpΔ_resume_unOp _ _ _ _ _ _ (fun _ => by decide); iintro !>; c11_norm)))
+            else return false
           | some ``C11.EItem.ite =>
-            if ← tryTac (← `(tactic| (iapply C11.IrisLogic.wpΔ_resume_ite_true _ _ _ _ _ (fun _ => by decide); iintro !>; c11_norm))) then
-              return true
-            tryTac (← `(tactic| (iapply C11.IrisLogic.wpΔ_resume_ite_false _ _ _ _ _ (fun _ => by decide); iintro !>; c11_norm)))
+            if !(e.getArg! 1).hasFVar then
+              if ← tryTac (← `(tactic| (iapply C11.IrisLogic.wpΔ_resume_ite_true _ _ _ _ _ (fun _ => by decide); iintro !>; c11_norm))) then
+                return true
+              tryTac (← `(tactic| (iapply C11.IrisLogic.wpΔ_resume_ite_false _ _ _ _ _ (fun _ => by decide); iintro !>; c11_norm)))
+            else return false
           | _ => return false
         else return false
       | some ``C11.ExecExpr.unseq =>
@@ -134,6 +143,11 @@ elab "c11_step" : tactic => do
           if ← tryTac (← `(tactic| (iapply C11.IrisLogic.wp_term_call; iintro !>; c11_norm))) then
             return true
           tryTac (← `(tactic| (iapply C11.IrisLogic.wp_term_call_args; iintro !>; c11_norm)))
+        | some ``C11.Term.globalAddr =>
+          tryTac (← `(tactic| (first
+            | (iapply C11.IrisLogic.wp_term_globalAddr _ _ _ _ _ (by assumption); iintro !>; c11_norm)
+            | (iapply C11.IrisLogic.wp_term_globalAddr _ _ _ _ _ (by rfl); iintro !>; c11_norm)
+            | (iapply C11.IrisLogic.wp_term_globalAddr _ _ _ _ _ (by simp only [*]; rfl); iintro !>; c11_norm))))
         | some ``C11.Term.localAddr =>
           let k := tryTac (← `(tactic| (first
             | (iapply C11.IrisLogic.wp_term_localAddr _ _ _ _ _ _ (by assumption) rfl rfl; iintro !>; c11_norm)
@@ -175,11 +189,15 @@ elab "c11_step" : tactic => do
               iapply C11.IrisLogic.wp_resume_binOpJoin _ _ _ _ _ _ _ (by simp [C11.evalTermBinOp, C11.valAsInt?, Val.ofInt]; rfl)
               iintro !>; c11_norm)))
           | some ``C11.EItem.unOp =>
-            tryTac (← `(tactic| (iapply C11.IrisLogic.wp_resume_unOp _ _ _ _ _ _ (fun _ => by decide); iintro !>; c11_norm)))
+            if !(e.getArg! 1).hasFVar && !(ei.getArg! 1).hasFVar then
+              tryTac (← `(tactic| (iapply C11.IrisLogic.wp_resume_unOp _ _ _ _ _ _ (fun _ => by decide); iintro !>; c11_norm)))
+            else return false
           | some ``C11.EItem.ite =>
-            if ← tryTac (← `(tactic| (iapply C11.IrisLogic.wp_resume_ite_true _ _ _ _ _ (fun _ => by decide); iintro !>; c11_norm))) then
-              return true
-            tryTac (← `(tactic| (iapply C11.IrisLogic.wp_resume_ite_false _ _ _ _ _ (fun _ => by decide); iintro !>; c11_norm)))
+            if !(e.getArg! 1).hasFVar then
+              if ← tryTac (← `(tactic| (iapply C11.IrisLogic.wp_resume_ite_true _ _ _ _ _ (fun _ => by decide); iintro !>; c11_norm))) then
+                return true
+              tryTac (← `(tactic| (iapply C11.IrisLogic.wp_resume_ite_false _ _ _ _ _ (fun _ => by decide); iintro !>; c11_norm)))
+            else return false
           | _ => return false
         | _ => return false
       | some ``C11.ExecExpr.unseq =>
@@ -191,7 +209,9 @@ elab "c11_step" : tactic => do
           return true
         tryTac (← `(tactic| (iapply C11.IrisLogic.wp_unseq_none_val; iintro !>; c11_norm)))
       | some ``C11.ExecExpr.enterScope =>
-        tryTac (← `(tactic| (iapply C11.IrisLogic.wp_enterScope_nil; iintro !>; c11_norm)))
+        let constDeclsE := e.getArg! 6
+        let constDeclsStx ← Term.exprToSyntax constDeclsE
+        tryTac (← `(tactic| (iapply C11.IrisLogic.wp_enterScope_nil _ _ _ _ _ $constDeclsStx; iintro !>; c11_norm)))
       | some ``C11.ExecExpr.bindParams =>
         tryTac (← `(tactic| (iapply C11.IrisLogic.wp_bindParams_nil_any; iintro !>; c11_norm)))
       | some ``C11.ExecExpr.transfer =>
@@ -311,28 +331,74 @@ elab "c11_bind" : tactic => do
     evalTactic (← `(tactic| iapply C11.IrisLogic.wp_bind_list))
     runC11Norm
 
-/-- Discharge common ISO C11 integer range, comparison, size, and alignment goals. -/
-macro "c11_arith" : tactic =>
-  `(tactic| (
-    first
-    | rfl
-    | decide
-    | omega
-    | (simp only [c11_simp, C11.inRange, C11.intMin, C11.intMax, C11.intWidthBits,
-         C11.sizeof, C11.sizeofInt, C11.alignof, C11.alignofInt, C11.promoteInt,
-         C11.wrapSigned, C11.wrapUnsigned, Bool.and_eq_true, decide_eq_true_eq] at *;
-       first | rfl | decide | omega)))
+/-- Discharge common ISO C11 integer range, comparison, size, and alignment goals.
+    Rewrites any local `G.prog = P` hypothesis so struct/union `sizeof`/`alignof` reduce. -/
+syntax "c11_arith" : tactic
+elab_rules : tactic
+  | `(tactic| c11_arith) => do
+    let core ← `(tactic| (
+      first
+      | (with_reducible assumption)
+      | rfl
+      | assumption
+      | decide
+      | omega
+      | (simp only [C11.encodeInt_length, C11.encodePtr_length, List.length_replicate,
+           C11.sizeof, C11.sizeofInt];
+         first | (with_reducible assumption) | rfl | decide | omega)
+      | (simp only [c11_simp,
+           C11.inRange, C11.intMin, C11.intMax, C11.intWidthBits,
+           C11.sizeof, C11.sizeofInt, C11.alignof, C11.alignofInt, C11.promoteInt,
+           C11.wrapSigned, C11.wrapUnsigned, Bool.and_eq_true, decide_eq_true_eq];
+         first | (with_reducible assumption) | rfl | decide | omega)
+      | (simp only [c11_simp,
+           C11.intWidthBits,
+           C11.sizeof, C11.sizeofInt, C11.alignof, C11.alignofInt, C11.promoteInt,
+           C11.wrapSigned, C11.wrapUnsigned, Bool.and_eq_true, decide_eq_true_eq] at *;
+         first | (with_reducible assumption) | rfl | assumption | decide | omega)))
+    let s ← saveState
+    try
+      evalTactic core
+      return
+    catch _ =>
+      restoreState s
+    -- Fallback: rewrite local `G.prog = P` hypothesis if present
+    let g ← getMainGoal
+    let progHyps ← g.withContext do
+      let mut hs : Array Name := #[]
+      for decl in ← getLCtx do
+        if decl.isImplementationDetail then continue
+        let ty ← instantiateMVars decl.type
+        if let some (_, lhs, _) := ty.eq? then
+          if lhs.isAppOf ``C11.IrisLogic.C11GS.prog then
+            hs := hs.push decl.userName
+      return hs
+    if progHyps.isEmpty then
+      evalTactic core
+    else
+      for hName in progHyps do
+        let s' ← saveState
+        try
+          let hId := mkIdent hName
+          evalTactic (← `(tactic| (try rw [$hId:ident])))
+          evalTactic core
+          return
+        catch _ =>
+          restoreState s'
+      evalTactic core
 
 /-- Split a symbolic branch `resume (.stmt a (.branch yes no)) (.ofInt τi (if P then 1 else 0)) ks`
     using `wp_resume_branch_cond`, yielding clean `⌜P⌝` and `⌜¬ P⌝` hypotheses in each arm. -/
-syntax "c11_branch" : tactic
-elab_rules : tactic
-  | `(tactic| c11_branch) => do
-    evalTactic (← `(tactic| (
+syntax "c11_branch" (colGt ident)? : tactic
+macro_rules
+  | `(tactic| c11_branch) =>
+    `(tactic| (
       iapply C11.IrisLogic.wp_resume_branch_cond
-      isplit
-      · iintro %_hcond !>; c11_norm
-      · iintro %_hcond !>; c11_norm)))
+      isplit <;> (iintro %_hcond !>; c11_norm)))
+  | `(tactic| c11_branch $h:ident) =>
+    `(tactic| (
+      iapply C11.IrisLogic.wp_resume_branch_cond
+      isplit <;> (iintro %$h:ident !>; c11_norm)))
 
 end
 

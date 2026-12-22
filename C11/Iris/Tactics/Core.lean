@@ -73,6 +73,30 @@ open C11 (CType IntType Qualifiers tInt tUInt tLong tULong tChar tSChar tUChar t
     Val.loaded (.specified (.int ti n)) = Val.ofInt ti n := rfl
 @[c11_simp] theorem c11_loaded_ofPtr (p : PtrVal) :
     Val.loaded (.specified (.ptr p)) = Val.ofPtr p := rfl
+@[c11_simp] theorem c11_valAsLoaded_ofInt (ti : IntType) (n : Int) :
+    valAsLoaded? (.ofInt ti n) = some (.specified (.int ti n)) := rfl
+@[c11_simp] theorem c11_valAsLoaded_ofPtr (p : PtrVal) :
+    valAsLoaded? (.ofPtr p) = some (.specified (.ptr p)) := rfl
+@[c11_simp] theorem sizeof_int (te : TagEnv) (τi : IntType) :
+    sizeof te (.int τi) = sizeofInt τi := rfl
+@[c11_simp] theorem sizeof_ptr (te : TagEnv) (q : Qualifiers) (pt : CType) :
+    sizeof te (.ptr q pt) = 8 := rfl
+@[c11_simp] theorem sizeof_byte (te : TagEnv) :
+    sizeof te .byte = 1 := rfl
+@[c11_simp] theorem alignof_int (te : TagEnv) (τi : IntType) :
+    alignof te (.int τi) = sizeofInt τi := rfl
+@[c11_simp] theorem alignof_ptr (te : TagEnv) (q : Qualifiers) (pt : CType) :
+    alignof te (.ptr q pt) = 8 := rfl
+@[c11_simp] theorem alignof_byte (te : TagEnv) :
+    alignof te .byte = 1 := rfl
+@[c11_simp] theorem sizeofInt_tInt : sizeofInt tInt = 4 := rfl
+@[c11_simp] theorem sizeofInt_tUInt : sizeofInt tUInt = 4 := rfl
+@[c11_simp] theorem sizeofInt_tLong : sizeofInt tLong = 8 := rfl
+@[c11_simp] theorem sizeofInt_tULong : sizeofInt tULong = 8 := rfl
+@[c11_simp] theorem sizeofInt_tChar : sizeofInt tChar = 1 := rfl
+@[c11_simp] theorem sizeofInt_tSChar : sizeofInt tSChar = 1 := rfl
+@[c11_simp] theorem sizeofInt_tUChar : sizeofInt tUChar = 1 := rfl
+@[c11_simp] theorem sizeofInt_tBool : sizeofInt tBool = 1 := rfl
 
 @[c11_simp] theorem finish_nil (v : Val) : finish v [] = .val v := rfl
 @[c11_simp] theorem finish_cons (v : Val) (k : Frame) (ks : List Frame) :
@@ -80,7 +104,7 @@ open C11 (CType IntType Qualifiers tInt tUInt tLong tULong tChar tSChar tUChar t
 
 /-- `Footprint.conflicts` is always `false` when the left footprint has no writes
     and no reads (even for a symbolic right footprint). -/
-@[c11_simp] theorem conflicts_empty_l (f : Footprint) :
+@[c11_simp] theorem conflicts_nil_l (f : Footprint) :
     Footprint.conflicts { reads := [], writes := [] } f = false := by
   simp [Footprint.conflicts]
 
@@ -910,6 +934,359 @@ theorem tac_c11_store_compat_writable_ptr {Δ Δ'' Δ''' : IProp GF}
       (represents_ptr_ok G.prog.tagEnv qual pt tgt rfl))
     hsplit hlater hcont
 
+theorem wp_store_unseq_var_int (a : Activation) (sl : Slot) (τi : IntType) (oldV : LoadedVal)
+    (n : Int) (hl hr pl pr : Footprint) (ks : List Frame)
+    (hro : sl.ro = false) (hty : sl.ty = .int τi)
+    (hnoConf : Footprint.conflicts { reads := [], writes := (pl.union pr).writes }
+      (accessWriteEffect G.prog.tagEnv (initialDeclaredPtr sl.aid (.int τi)) (.int τi)).exposed = false)
+    (hin : inRange τi n = true) :
+    Var (GF := GF) sl oldV -∗
+    ▷ (Var sl (.specified (.int τi n)) -∗
+        WP (finish (.loaded (.specified (.int τi n))) ks) @ s; E {{ Φ }}) -∗
+    WP (ExecExpr.unseq (.val (.ofPtr (initialDeclaredPtr sl.aid (.int τi))))
+          (.val (.loaded (.specified (.int τi n))))
+          hl hr ks pl pr (some (a, .int τi))) @ s; E {{ Φ }} := by
+  obtain ⟨did, aid, ty, ro⟩ := sl
+  dsimp only at hro hty ⊢
+  subst hro hty
+  unfold Var VarPts
+  simp only [Bool.false_eq_true, ↓reduceIte, Slot.place]
+  iintro ⟨Hl, Hv⟩ Hc
+  let x : Place := ⟨initialDeclaredPtr aid (.int τi), Slot.meta ⟨did, aid, .int τi, false⟩ G.prog.tagEnv, .declared (.int τi)⟩
+  unfold Writable
+  icases Hv with ⟨%hok, Hw⟩
+  iapply wp_store_unseq_val a x.am x.eff x.ptr (.int τi) oldV (.specified (.int τi n)) (encodeInt τi n)
+    hl hr pl pr ks hnoConf hok.path
+    (encodeObj_int_ok G.prog.tagEnv τi n hin)
+    (by simp [C11.encodeInt_length, sizeof, sizeofInt])
+    (represents_int_ok G.prog.tagEnv τi n hin)
+    hok.stable $$ Hw
+  iintro !> Hw'
+  iapply Hc
+  iframe Hl
+  isplitr; · ipureintro; exact hok
+  · iexact Hw'
+
+theorem wp_store_unseq_var_ptr (a : Activation) (sl : Slot) (qual : Qualifiers) (pt : CType)
+    (tgt : PtrVal) (oldV : LoadedVal) (hl hr pl pr : Footprint) (ks : List Frame)
+    (hro : sl.ro = false) (hty : sl.ty = .ptr qual pt)
+    (hnoConf : Footprint.conflicts { reads := [], writes := (pl.union pr).writes }
+      (accessWriteEffect G.prog.tagEnv (initialDeclaredPtr sl.aid (.ptr qual pt)) (.ptr qual pt)).exposed = false) :
+    Var (GF := GF) sl oldV -∗
+    ▷ (Var sl (.specified (.ptr tgt)) -∗
+        WP (finish (.loaded (.specified (.ptr tgt))) ks) @ s; E {{ Φ }}) -∗
+    WP (ExecExpr.unseq (.val (.ofPtr (initialDeclaredPtr sl.aid (.ptr qual pt))))
+          (.val (.loaded (.specified (.ptr tgt))))
+          hl hr ks pl pr (some (a, .ptr qual pt))) @ s; E {{ Φ }} := by
+  obtain ⟨did, aid, ty, ro⟩ := sl
+  dsimp only at hro hty ⊢
+  subst hro hty
+  unfold Var VarPts
+  simp only [Bool.false_eq_true, ↓reduceIte, Slot.place]
+  iintro ⟨Hl, Hv⟩ Hc
+  let x : Place := ⟨initialDeclaredPtr aid (.ptr qual pt), Slot.meta ⟨did, aid, .ptr qual pt, false⟩ G.prog.tagEnv, .declared (.ptr qual pt)⟩
+  unfold Writable
+  icases Hv with ⟨%hok, Hw⟩
+  iapply wp_store_unseq_val a x.am x.eff x.ptr (.ptr qual pt) oldV (.specified (.ptr tgt)) (encodePtr tgt)
+    hl hr pl pr ks hnoConf hok.path
+    (encodeObj_ptr_ok G.prog.tagEnv qual pt tgt)
+    (by simp [C11.encodePtr_length, sizeof])
+    (represents_ptr_ok G.prog.tagEnv qual pt tgt rfl)
+    hok.stable $$ Hw
+  iintro !> Hw'
+  iapply Hc
+  iframe Hl
+  isplitr; · ipureintro; exact hok
+  · iexact Hw'
+
+theorem wp_store_compat_var_int (a : Activation) (sl : Slot) (τi : IntType) (oldV : LoadedVal)
+    (n : Int) (ks : List Frame)
+    (hro : sl.ro = false) (hty : sl.ty = .int τi) (hin : inRange τi n = true) :
+    Var (GF := GF) sl oldV -∗
+    ▷ (Var sl (.specified (.int τi n)) -∗
+        WP (finish (.loaded (.specified (.int τi n))) ks) @ s; E {{ Φ }}) -∗
+    WP (ExecExpr.resume (.expr a (.storeJoin (.int τi) .empty))
+          (.tuple [.ofPtr (initialDeclaredPtr sl.aid (.int τi)), .loaded (.specified (.int τi n))]) ks) @ s; E {{ Φ }} := by
+  obtain ⟨did, aid, ty, ro⟩ := sl
+  dsimp only at hro hty ⊢
+  subst hro hty
+  unfold Var VarPts
+  simp only [Bool.false_eq_true, ↓reduceIte, Slot.place]
+  iintro ⟨Hl, Hv⟩ Hc
+  iapply wp_store_writable a ⟨initialDeclaredPtr aid (.int τi), Slot.meta ⟨did, aid, .int τi, false⟩ G.prog.tagEnv, .declared (.int τi)⟩
+    (.int τi) oldV (.specified (.int τi n)) (encodeInt τi n) ks
+    (encodeObj_int_ok G.prog.tagEnv τi n hin)
+    (by simp [C11.encodeInt_length, sizeof, sizeofInt])
+    (represents_int_ok G.prog.tagEnv τi n hin) $$ Hv
+  iintro !> Hv'
+  iapply Hc
+  iframe Hl Hv'
+
+theorem wp_store_compat_var_ptr (a : Activation) (sl : Slot) (qual : Qualifiers) (pt : CType)
+    (tgt : PtrVal) (oldV : LoadedVal) (ks : List Frame)
+    (hro : sl.ro = false) (hty : sl.ty = .ptr qual pt) :
+    Var (GF := GF) sl oldV -∗
+    ▷ (Var sl (.specified (.ptr tgt)) -∗
+        WP (finish (.loaded (.specified (.ptr tgt))) ks) @ s; E {{ Φ }}) -∗
+    WP (ExecExpr.resume (.expr a (.storeJoin (.ptr qual pt) .empty))
+          (.tuple [.ofPtr (initialDeclaredPtr sl.aid (.ptr qual pt)), .loaded (.specified (.ptr tgt))]) ks) @ s; E {{ Φ }} := by
+  obtain ⟨did, aid, ty, ro⟩ := sl
+  dsimp only at hro hty ⊢
+  subst hro hty
+  unfold Var VarPts
+  simp only [Bool.false_eq_true, ↓reduceIte, Slot.place]
+  iintro ⟨Hl, Hv⟩ Hc
+  iapply wp_store_writable a ⟨initialDeclaredPtr aid (.ptr qual pt), Slot.meta ⟨did, aid, .ptr qual pt, false⟩ G.prog.tagEnv, .declared (.ptr qual pt)⟩
+    (.ptr qual pt) oldV (.specified (.ptr tgt)) (encodePtr tgt) ks
+    (encodeObj_ptr_ok G.prog.tagEnv qual pt tgt)
+    (by simp [C11.encodePtr_length, sizeof])
+    (represents_ptr_ok G.prog.tagEnv qual pt tgt rfl) $$ Hv
+  iintro !> Hv'
+  iapply Hc
+  iframe Hl Hv'
+
+theorem tac_c11_store_unseq_var_int {Δ Δ'' Δ''' : IProp GF}
+    {a : Activation} {sl : Slot} {τi : IntType} {oldV : LoadedVal} {n : Int}
+    {hl hr pl pr : Footprint} {ks : List Frame}
+    (hnoConf : Footprint.conflicts { reads := [], writes := (pl.union pr).writes }
+      (accessWriteEffect G.prog.tagEnv (initialDeclaredPtr sl.aid (.int τi)) (.int τi)).exposed = false)
+    (hin : inRange τi n = true)
+    (hro : sl.ro = false) (hty : sl.ty = .int τi)
+    (hsplit : Δ ⊣⊢ Δ'' ∗ Var (GF := GF) sl oldV)
+    (hlater : Δ'' ⊢ ▷ Δ''')
+    (hcont : Δ''' ∗ Var (GF := GF) sl (.specified (.int τi n)) ⊢
+      WP (finish (.loaded (.specified (.int τi n))) ks) @ s; E {{ Φ }}) :
+    Δ ⊢ WP (ExecExpr.unseq (.val (.ofPtr (initialDeclaredPtr sl.aid (.int τi))))
+      (.val (.loaded (.specified (.int τi n))))
+      hl hr ks pl pr (some (a, .int τi))) @ s; E {{ Φ }} :=
+  tac_c11_store_gen
+    (wp_store_unseq_var_int a sl τi oldV n hl hr pl pr ks hro hty hnoConf hin)
+    hsplit hlater hcont
+
+theorem tac_c11_store_unseq_var_ptr {Δ Δ'' Δ''' : IProp GF}
+    {a : Activation} {sl : Slot} {qual : Qualifiers} {pt : CType} {tgt : PtrVal}
+    {oldV : LoadedVal} {hl hr pl pr : Footprint} {ks : List Frame}
+    (hnoConf : Footprint.conflicts { reads := [], writes := (pl.union pr).writes }
+      (accessWriteEffect G.prog.tagEnv (initialDeclaredPtr sl.aid (.ptr qual pt)) (.ptr qual pt)).exposed = false)
+    (hro : sl.ro = false) (hty : sl.ty = .ptr qual pt)
+    (hsplit : Δ ⊣⊢ Δ'' ∗ Var (GF := GF) sl oldV)
+    (hlater : Δ'' ⊢ ▷ Δ''')
+    (hcont : Δ''' ∗ Var (GF := GF) sl (.specified (.ptr tgt)) ⊢
+      WP (finish (.loaded (.specified (.ptr tgt))) ks) @ s; E {{ Φ }}) :
+    Δ ⊢ WP (ExecExpr.unseq (.val (.ofPtr (initialDeclaredPtr sl.aid (.ptr qual pt))))
+      (.val (.loaded (.specified (.ptr tgt))))
+      hl hr ks pl pr (some (a, .ptr qual pt))) @ s; E {{ Φ }} :=
+  tac_c11_store_gen
+    (wp_store_unseq_var_ptr a sl qual pt tgt oldV hl hr pl pr ks hro hty hnoConf)
+    hsplit hlater hcont
+
+theorem tac_c11_store_compat_var_int {Δ Δ'' Δ''' : IProp GF}
+    {a : Activation} {sl : Slot} {τi : IntType} {oldV : LoadedVal} {n : Int} {ks : List Frame}
+    (hin : inRange τi n = true)
+    (hro : sl.ro = false) (hty : sl.ty = .int τi)
+    (hsplit : Δ ⊣⊢ Δ'' ∗ Var (GF := GF) sl oldV)
+    (hlater : Δ'' ⊢ ▷ Δ''')
+    (hcont : Δ''' ∗ Var (GF := GF) sl (.specified (.int τi n)) ⊢
+      WP (finish (.loaded (.specified (.int τi n))) ks) @ s; E {{ Φ }}) :
+    Δ ⊢ WP (ExecExpr.resume (.expr a (.storeJoin (.int τi) .empty))
+      (.tuple [.ofPtr (initialDeclaredPtr sl.aid (.int τi)), .loaded (.specified (.int τi n))]) ks) @ s; E {{ Φ }} :=
+  tac_c11_store_gen
+    (wp_store_compat_var_int a sl τi oldV n ks hro hty hin)
+    hsplit hlater hcont
+
+theorem tac_c11_store_compat_var_ptr {Δ Δ'' Δ''' : IProp GF}
+    {a : Activation} {sl : Slot} {qual : Qualifiers} {pt : CType} {tgt : PtrVal}
+    {oldV : LoadedVal} {ks : List Frame}
+    (hro : sl.ro = false) (hty : sl.ty = .ptr qual pt)
+    (hsplit : Δ ⊣⊢ Δ'' ∗ Var (GF := GF) sl oldV)
+    (hlater : Δ'' ⊢ ▷ Δ''')
+    (hcont : Δ''' ∗ Var (GF := GF) sl (.specified (.ptr tgt)) ⊢
+      WP (finish (.loaded (.specified (.ptr tgt))) ks) @ s; E {{ Φ }}) :
+    Δ ⊢ WP (ExecExpr.resume (.expr a (.storeJoin (.ptr qual pt) .empty))
+      (.tuple [.ofPtr (initialDeclaredPtr sl.aid (.ptr qual pt)), .loaded (.specified (.ptr tgt))]) ks) @ s; E {{ Φ }} :=
+  tac_c11_store_gen
+    (wp_store_compat_var_ptr a sl qual pt tgt oldV ks hro hty)
+    hsplit hlater hcont
+
+theorem bi_split_emp {A : IProp GF} : A ⊣⊢ A ∗ emp :=
+  sep_emp.symm
+
+theorem bi_split_append {A B C R1 R2 : IProp GF}
+    (h1 : A ⊣⊢ B ∗ R1) (h2 : B ⊣⊢ C ∗ R2) : A ⊣⊢ C ∗ (R1 ∗ R2) := by
+  iapply BiEntails.trans h1
+  refine (sep_congr h2 .rfl).trans ?_
+  iapply BiEntails.trans sep_assoc
+  exact sep_congr .rfl sep_comm
+
+/-- Borrow a half-share `Hloan` from hypothesis `H` inside `Δ`, leaving `Hkeep` in `Δnext`. -/
+theorem bi_borrow_half {Δ Δrem Δnext H Hkeep Hloan : IProp GF}
+    (hrem : Δ ⊣⊢ Δrem ∗ H)
+    (hhalf : H ⊣⊢ Hkeep ∗ Hloan)
+    (hadd : Δrem ∗ Hkeep ⊣⊢ Δnext) :
+    Δ ⊣⊢ Δnext ∗ Hloan := by
+  refine hrem.trans ?_
+  refine (sep_congr .rfl hhalf).trans ?_
+  refine sep_assoc.symm.trans ?_
+  exact sep_congr hadd .rfl
+
+/-- General compatible store rule directly on a full `Slice`, preserving exact `newBs`. -/
+theorem wp_store_compat_slice_exact (a : Activation) (aid : AllocId) (off : Nat)
+    (am : AllocMeta) (Eeff : EffTypeState) (p : PtrVal) (τ : CType)
+    (oldBs newBs : List MemByte) (newV : LoadedVal) (ks : List Frame)
+    (hvta : validTypedAccess G.prog.tagEnv am Eeff p τ aid off)
+    (hlen_old : oldBs.length = sizeof G.prog.tagEnv τ)
+    (hro : am.readOnly = false)
+    (henc : encodeObj G.prog.tagEnv τ newV = some newBs)
+    (hlen_new : newBs.length = sizeof G.prog.tagEnv τ)
+    (hnotConst : ∀ a' dom idx, p = .obj a' dom idx →
+      pathIsConst G.prog.tagEnv am.origin (accessPathOf dom idx) = false)
+    (hstore_eff : ∀ (σ₁ : State) a' dom idx off',
+      p = .obj a' dom idx →
+      (∃ di, resolveDomain G.prog.tagEnv dom = some di ∧ off' = di.base + idx * di.stride) →
+      σ₁.mem.effective.get? a' = some Eeff →
+      checkEffectiveWrite G.prog.tagEnv G.cfg.strictAliasing σ₁.mem a' am
+        (accessPathOf dom idx) off' τ = .ok Eeff) :
+    Slice (GF := GF) aid off 1 am Eeff oldBs -∗
+    ▷ (Slice aid off 1 am Eeff newBs -∗ WP (finish (.loaded newV) ks) @ s; E {{ Φ }}) -∗
+    WP (ExecExpr.resume (.expr a (.storeJoin τ .empty)) (.tuple [.ofPtr p, .loaded newV]) ks) @ s; E {{ Φ }} := by
+  iintro Hslice Hcont
+  iapply wp_lift_step rfl
+  iintro %σ₁ %ns %obs %obs' %nt Hσ
+  have hne : oldBs.length > 0 := by
+    cases p with
+    | null | funPtr _ | wild _ => exact False.elim hvta
+    | obj _ _ _ => obtain ⟨_, _, _, _, hsz, _⟩ := hvta; omega
+  icases ghost_lookup_slice hne $$ Hσ Hslice with %⟨hinfo, hlive, heff, _, _⟩
+  icases (c11StateInterp_unfold σ₁ ns (obs ++ obs') nt).mp $$ Hσ with ⟨Hh, Hi, Hl, Ha, He, %⟨hwf, hp, hc⟩⟩
+  have hsameLen : oldBs.length = newBs.length := by rw [hlen_old, hlen_new]
+  let mem' : MemState := { σ₁.mem with
+    heap := writeBytesToHeap σ₁.mem.heap aid off newBs
+    effective := σ₁.mem.effective.insert aid Eeff }
+  have hmemEq : σ₁.mem.effective.insert aid Eeff = σ₁.mem.effective := by
+    apply Std.ExtTreeMap.ext_getElem?_iff.mpr
+    intro k
+    rw [← Std.ExtTreeMap.get?_eq_getElem?, ← Std.ExtTreeMap.get?_eq_getElem?]
+    by_cases hk : aid = k
+    · subst hk; rw [ext_get?_insert_self, heff]
+    · rw [ext_get?_insert_ne _ _ hk]
+  have hstore : storeObj σ₁.prog.tagEnv σ₁.cfg.strictAliasing σ₁.mem p τ newV = .ok mem' := by
+    rw [hp, hc]
+    cases p with
+    | null | funPtr _ | wild _ => exact False.elim hvta
+    | obj a' dom idx =>
+      obtain ⟨ha, di, hdom, hlt, _, hoff, hbd', halign, _⟩ := hvta
+      subst ha
+      have hce := hstore_eff σ₁ a' dom idx off rfl ⟨di, hdom, hoff⟩ heff
+      have hnc := hnotConst a' dom idx rfl
+      have hreq : requireLive σ₁.mem a' = .ok am := by unfold requireLive; rw [hlive, hinfo]
+      have hszNe : (sizeof G.prog.tagEnv τ == 0) = false := by
+        cases hsz : sizeof G.prog.tagEnv τ <;> simp_all
+      have hnotGt : ¬ (idx ≥ di.count) := by omega
+      have hnotOob : ¬ (off + sizeof G.prog.tagEnv τ > am.size) := by omega
+      have hal : (off % max 1 (alignof G.prog.tagEnv τ) != 0) = false := by simp [halign]
+      unfold storeObj
+      simp only [hreq, hdom, hro, hnc, bind, Except.bind, hnotGt, ↓reduceIte, hszNe,
+        Bool.false_eq_true, Bool.or_false, ← hoff, hnotOob, hal, hce, henc, hlen_new]
+      simp [mem']
+  have hstep : stepList (.resume (.expr a (.storeJoin τ .empty)) (.tuple [.ofPtr p, .loaded newV]) ks) σ₁ =
+      [(finish (.loaded newV) ks, { σ₁ with mem := mem' })] := by
+    simp [stepList, stepsTagged, stepResumeExpr, valAsPtr?, valAsLoaded?, Val.ofPtr,
+      Footprint.conflicts, Footprint.empty, hstore]
+  have hwf' : MemWF G.prog.tagEnv mem' := MemWF_storeObj hwf (by rw [← hp]; exact hstore)
+  iapply fupd_mask_intro Std.LawfulSet.empty_subset
+  iintro Hclose
+  isplit
+  · ipureintro
+    cases s <;> simp only [Stuckness.MaybeReducible]
+    exact ⟨[], finish (.loaded newV) ks, { σ₁ with mem := mem' }, [],
+      by change _ ∈ stepList _ _; rw [hstep]; simp⟩
+  iintro !> %e₂ %σ₂ %eₜ %hs _Hcred
+  cases obs with
+  | cons _ _ => exact False.elim hs
+  | nil =>
+    cases eₜ with
+    | cons _ _ => exact False.elim hs
+    | nil =>
+      change (e₂, σ₂) ∈ stepList _ _ at hs
+      rw [hstep, List.mem_singleton] at hs
+      obtain ⟨he2, hσ2⟩ := Prod.mk.inj hs
+      rw [he2, hσ2]
+      imod Hclose
+      imod ghost_update_slice_bytes hsameLen $$ Hh Hslice with ⟨Hh', Hslice'⟩
+      imodintro
+      have hEffEq : expandEffective mem' = expandEffective σ₁.mem := by
+        dsimp only [mem']
+        rw [hmemEq]
+        apply Std.ExtTreeMap.ext_getElem?_iff.mpr; intro loc
+        rw [← Std.ExtTreeMap.get?_eq_getElem?, ← Std.ExtTreeMap.get?_eq_getElem?,
+            get?_expandEffective, get?_expandEffective]
+      isplitl [Hh' Hi Hl Ha He]
+      · iapply (c11StateInterp_unfold { σ₁ with mem := mem' } (ns + 1) obs' nt).mpr
+        rw [hEffEq]; dsimp only [mem']
+        rw [expandAccess_setEff σ₁.mem aid Eeff _]
+        iframe Hh' Hi Hl Ha He
+        ipureintro; exact ⟨hwf', hp, hc⟩
+      · isplitl [Hcont Hslice']
+        · iapply Hcont $$ Hslice'
+        · simp only [Iris.Algebra.BigOpL.bigOpL_nil]; itrivial
+
+theorem tac_c11_store_compat_slice_int {Δ Δ'' Δ''' : IProp GF}
+    {a : Activation} {aid : AllocId} {off : Nat} {am : AllocMeta} {Eeff : EffTypeState}
+    {p : PtrVal} {τi : IntType} {oldBs : List MemByte} {n : Int} {ks : List Frame}
+    (hvta : validTypedAccess G.prog.tagEnv am Eeff p (.int τi) aid off)
+    (hlen : oldBs.length = sizeof G.prog.tagEnv (.int τi))
+    (hro : am.readOnly = false)
+    (hin : inRange τi n = true)
+    (hnotConst : ∀ a' dom idx, p = .obj a' dom idx →
+      pathIsConst G.prog.tagEnv am.origin (accessPathOf dom idx) = false)
+    (hstore_eff : ∀ (σ₁ : State) a' dom idx off',
+      p = .obj a' dom idx →
+      (∃ di, resolveDomain G.prog.tagEnv dom = some di ∧ off' = di.base + idx * di.stride) →
+      σ₁.mem.effective.get? a' = some Eeff →
+      checkEffectiveWrite G.prog.tagEnv G.cfg.strictAliasing σ₁.mem a' am
+        (accessPathOf dom idx) off' (.int τi) = .ok Eeff)
+    (hsplit : Δ ⊣⊢ Δ'' ∗ Slice (GF := GF) aid off 1 am Eeff oldBs)
+    (hlater : Δ'' ⊢ ▷ Δ''')
+    (hcont : Δ''' ∗ Slice (GF := GF) aid off 1 am Eeff (encodeInt τi n) ⊢
+      WP (finish (.loaded (.specified (.int τi n))) ks) @ s; E {{ Φ }}) :
+    Δ ⊢ WP (ExecExpr.resume (.expr a (.storeJoin (.int τi) .empty))
+      (.tuple [.ofPtr p, .loaded (.specified (.int τi n))]) ks) @ s; E {{ Φ }} :=
+  tac_c11_store_gen
+    (wp_store_compat_slice_exact a aid off am Eeff p (.int τi) oldBs (encodeInt τi n)
+      (.specified (.int τi n)) ks hvta hlen hro
+      (encodeObj_int_ok G.prog.tagEnv τi n hin)
+      (by simp [C11.encodeInt_length, sizeof, sizeofInt])
+      hnotConst hstore_eff)
+    hsplit hlater hcont
+
+theorem tac_c11_store_compat_slice_ptr {Δ Δ'' Δ''' : IProp GF}
+    {a : Activation} {aid : AllocId} {off : Nat} {am : AllocMeta} {Eeff : EffTypeState}
+    {p tgt : PtrVal} {qual : Qualifiers} {pt : CType} {oldBs : List MemByte} {ks : List Frame}
+    (hvta : validTypedAccess G.prog.tagEnv am Eeff p (.ptr qual pt) aid off)
+    (hlen : oldBs.length = sizeof G.prog.tagEnv (.ptr qual pt))
+    (hro : am.readOnly = false)
+    (hnotConst : ∀ a' dom idx, p = .obj a' dom idx →
+      pathIsConst G.prog.tagEnv am.origin (accessPathOf dom idx) = false)
+    (hstore_eff : ∀ (σ₁ : State) a' dom idx off',
+      p = .obj a' dom idx →
+      (∃ di, resolveDomain G.prog.tagEnv dom = some di ∧ off' = di.base + idx * di.stride) →
+      σ₁.mem.effective.get? a' = some Eeff →
+      checkEffectiveWrite G.prog.tagEnv G.cfg.strictAliasing σ₁.mem a' am
+        (accessPathOf dom idx) off' (.ptr qual pt) = .ok Eeff)
+    (hsplit : Δ ⊣⊢ Δ'' ∗ Slice (GF := GF) aid off 1 am Eeff oldBs)
+    (hlater : Δ'' ⊢ ▷ Δ''')
+    (hcont : Δ''' ∗ Slice (GF := GF) aid off 1 am Eeff (encodePtr tgt) ⊢
+      WP (finish (.loaded (.specified (.ptr tgt))) ks) @ s; E {{ Φ }}) :
+    Δ ⊢ WP (ExecExpr.resume (.expr a (.storeJoin (.ptr qual pt) .empty))
+      (.tuple [.ofPtr p, .loaded (.specified (.ptr tgt))]) ks) @ s; E {{ Φ }} :=
+  tac_c11_store_gen
+    (wp_store_compat_slice_exact a aid off am Eeff p (.ptr qual pt) oldBs (encodePtr tgt)
+      (.specified (.ptr tgt)) ks hvta hlen hro
+      (encodeObj_ptr_ok G.prog.tagEnv qual pt tgt)
+      (by simp [C11.encodePtr_length, sizeof])
+      hnotConst hstore_eff)
+    hsplit hlater hcont
+
 end SupportTheorems
 
 -- =========================================================================
@@ -949,6 +1326,7 @@ def parseWpApp? (goal : Expr) : Option (Expr × Expr × Expr × Expr × Expr × 
 
 /-- Run a `ProofModeM` action on either a `WP` or a `WPΔ` goal over `C11GS`. -/
 def runC11Wp (tacName : Name) (k : MVarId → C11WpGoal → ProofModeM Unit) : TacticM Unit := do
+  let origRest := (← getGoals).tail!
   ProofModeM.runTactic tacName fun mvar {u, prop, bi, hyps, goal, ..} => do
     let .defEq _ ← isLevelDefEqQ u 0
       | throwIPMError "goal must be an `IProp` at universe 0"
@@ -989,6 +1367,22 @@ def runC11Wp (tacName : Name) (k : MVarId → C11WpGoal → ProofModeM Unit) : T
       let hlc : Q(HasLC) := hlcE
       let G : Q(C11GS $hlc $GF) := GE
       k mvar { hyps, GF, hlc, G, kind := .wp wpFn instWp s E e Φ, hu := ⟨⟩, hprop := ⟨⟩, hbi := ⟨⟩ }
+  -- Keep Iris continuation goals focused before unresolved pure side obligations
+  let allGs ← getGoals
+  if allGs.length > origRest.length then
+    let newCount := allGs.length - origRest.length
+    let newGs := allGs.take newCount
+    let tailGs := allGs.drop newCount
+    if tailGs == origRest then
+      let mut irisGs : List MVarId := []
+      let mut pureGs : List MVarId := []
+      for ng in newGs do
+        let isIris ← ng.withContext do
+          let t ← instantiateMVars (← ng.getType)
+          return (parseIrisGoal? t).isSome
+        if isIris then irisGs := irisGs ++ [ng]
+        else pureGs := pureGs ++ [ng]
+      setGoals (irisGs ++ pureGs ++ origRest)
 
 /-- Reduce `e` just enough to expose its outer `ExecExpr` constructor (without blowing up `Program`). -/
 def whnfHead (e : Expr) : MetaM Expr := do
@@ -1015,7 +1409,11 @@ def proveDecide? (ty : Expr) : TacticM (Option Expr) := do
   try
     let saved ← getGoals
     setGoals [m.mvarId!]
-    evalTactic (← `(tactic| first | rfl | decide))
+    let skipEval := ty.hasFVar && (ty.find? (·.isConstOf ``C11.inRange)).isSome
+    if skipEval then
+      evalTactic (← `(tactic| with_reducible assumption))
+    else
+      evalTactic (← `(tactic| first | (with_reducible assumption) | rfl | decide))
     let rem ← getGoals
     setGoals saved
     if rem.isEmpty then
@@ -1123,76 +1521,146 @@ def extractC11GSFromGoal? (goalExpr : Expr) : MetaM (Option Expr) := do
   return none
 
 /-- Locate or synthesize a function-lookup proof
-    `a.fn.bind (C11.lookupFunById G.prog) = some fdef`
+    `a.fn.bind (C11.lookupFunById G.prog) = some fdef` in the current `MetaM` context,
     WITHOUT unfolding `Program`/`FunDef` and WITHOUT asserting `_c11_hfn` in context:
     1. Direct local equality hypothesis matching `a.fn.bind (lookupFunById G.prog) = some _`.
     2. Registered `c11ProgExt` theorem `P_byId_f` combined with `hp : G.prog = P`.
     3. Fallback for manually constructed programs with `hp : G.prog = P`. -/
+def resolveFunLookupMeta? (G a : Expr) : MetaM (Option Expr) := do
+  let aW ← whnf a
+  let fnOpt ← whnf (← mkAppM ``C11.Activation.fn #[aW])
+  unless fnOpt.isAppOfArity ``Option.some 2 do
+    return none
+  let fid := fnOpt.getArg! 1
+  let gTy ← whnf (← inferType G)
+  let gTyArgs := gTy.getAppArgs
+  let gProg := mkAppN (mkConst ``C11.IrisLogic.C11GS.prog) #[gTyArgs[0]!, gTyArgs[1]!, G]
+  let bindLhs ← mkAppM ``Option.bind #[fnOpt, ← mkAppM ``C11.lookupFunById #[gProg]]
+  let lctx ← getLCtx
+  -- 1. Direct local `hfn` hypothesis
+  for decl in lctx do
+    if decl.isImplementationDetail then continue
+    let ty ← instantiateMVars decl.type
+    if let some (_, lhs, rhs) := ty.eq? then
+      if rhs.isAppOfArity ``Option.some 2 then
+        if ← isDefEq lhs bindLhs then
+          return some decl.toExpr
+  -- 2. Look for `hp : G.prog = P`
+  let env ← getEnv
+  for decl in lctx do
+    if decl.isImplementationDetail then continue
+    let ty ← instantiateMVars decl.type
+    if let some (_, lhs, rhs) := ty.eq? then
+      if ← isDefEq lhs gProg then
+        let fidW ← whnf fid
+        let some idx := fidW.rawNatLit? | continue
+        -- 2a. Fast path: `c11ProgExt` registered constant `P` (zero unfolding!)
+        if let .const pName _ := rhs.consumeMData then
+          if let some info := C11.Frontend.Macros.Meta.findC11FunById? env pName idx then
+            let pFun ← withLocalDeclD `p_tmp (← inferType gProg) fun p => do
+              let lk ← mkAppM ``C11.lookupFunById #[p]
+              let body ← mkAppM ``Option.bind #[fnOpt, lk]
+              mkLambdaFVars #[p] body
+            let congrPf ← mkAppM ``congrArg #[pFun, decl.toExpr]
+            let byIdPf := mkConst info.byIdThm
+            let pf ← mkAppM ``Eq.trans #[congrPf, byIdPf]
+            return some pf
+        -- 2b. Fallback for unregistered/manual `Program` defs
+        let funs ← whnf (← mkAppM ``C11.Program.funs #[rhs])
+        let mut cur := funs
+        let mut i := 0
+        let mut fdef? : Option Expr := none
+        while cur.isAppOfArity ``List.cons 3 do
+          if i == idx then
+            fdef? := some (cur.getArg! 1)
+            break
+          cur := cur.getArg! 2
+          i := i + 1
+        let some fdef := fdef? | continue
+        let someFdef ← mkAppM ``Option.some #[fdef]
+        let pFun ← withLocalDeclD `p_tmp (← inferType gProg) fun p => do
+          let lk ← mkAppM ``C11.lookupFunById #[p]
+          let body ← mkAppM ``Option.bind #[fnOpt, lk]
+          mkLambdaFVars #[p] body
+        let congrPf ← mkAppM ``congrArg #[pFun, decl.toExpr]
+        let rhsLookup ← mkAppM ``Option.bind #[fnOpt, ← mkAppM ``C11.lookupFunById #[rhs]]
+        let reflTy ← mkEq rhsLookup someFdef
+        let reflM ← mkFreshExprMVar reflTy
+        reflM.mvarId!.assign (← mkEqRefl someFdef)
+        return some (← mkAppM ``Eq.trans #[congrPf, reflM])
+  return none
+
+/-- `TacticM` wrapper around `resolveFunLookupMeta?`. -/
 def resolveFunLookup? (G a : Expr) : TacticM (Option Expr) := do
   let g0 ← getMainGoal
-  g0.withContext do
-    let aW ← whnf a
-    let fnOpt ← whnf (← mkAppM ``C11.Activation.fn #[aW])
-    unless fnOpt.isAppOfArity ``Option.some 2 do
-      return none
-    let fid := fnOpt.getArg! 1
-    let gTy ← whnf (← inferType G)
-    let gTyArgs := gTy.getAppArgs
-    let gProg := mkAppN (mkConst ``C11.IrisLogic.C11GS.prog) #[gTyArgs[0]!, gTyArgs[1]!, G]
-    let bindLhs ← mkAppM ``Option.bind #[fnOpt, ← mkAppM ``C11.lookupFunById #[gProg]]
-    let lctx ← getLCtx
-    -- 1. Direct local `hfn` hypothesis
-    for decl in lctx do
-      if decl.isImplementationDetail then continue
-      let ty ← instantiateMVars decl.type
-      if let some (_, lhs, rhs) := ty.eq? then
-        if rhs.isAppOfArity ``Option.some 2 then
-          if ← isDefEq lhs bindLhs then
-            return some decl.toExpr
-    -- 2. Look for `hp : G.prog = P`
-    let env ← getEnv
-    for decl in lctx do
-      if decl.isImplementationDetail then continue
-      let ty ← instantiateMVars decl.type
-      if let some (_, lhs, rhs) := ty.eq? then
-        if ← isDefEq lhs gProg then
-          let fidW ← whnf fid
-          let some idx := fidW.rawNatLit? | continue
-          -- 2a. Fast path: `c11ProgExt` registered constant `P` (zero unfolding!)
-          if let .const pName _ := rhs.consumeMData then
-            if let some info := C11.Frontend.Macros.Meta.findC11FunById? env pName idx then
-              let pFun ← withLocalDeclD `p_tmp (← inferType gProg) fun p => do
-                let lk ← mkAppM ``C11.lookupFunById #[p]
-                let body ← mkAppM ``Option.bind #[fnOpt, lk]
-                mkLambdaFVars #[p] body
-              let congrPf ← mkAppM ``congrArg #[pFun, decl.toExpr]
-              let byIdPf := mkConst info.byIdThm
-              let pf ← mkAppM ``Eq.trans #[congrPf, byIdPf]
-              return some pf
-          -- 2b. Fallback for unregistered/manual `Program` defs
-          let funs ← whnf (← mkAppM ``C11.Program.funs #[rhs])
-          let mut cur := funs
-          let mut i := 0
-          let mut fdef? : Option Expr := none
-          while cur.isAppOfArity ``List.cons 3 do
-            if i == idx then
-              fdef? := some (cur.getArg! 1)
-              break
-            cur := cur.getArg! 2
-            i := i + 1
-          let some fdef := fdef? | continue
-          let someFdef ← mkAppM ``Option.some #[fdef]
-          let pFun ← withLocalDeclD `p_tmp (← inferType gProg) fun p => do
-            let lk ← mkAppM ``C11.lookupFunById #[p]
-            let body ← mkAppM ``Option.bind #[fnOpt, lk]
-            mkLambdaFVars #[p] body
-          let congrPf ← mkAppM ``congrArg #[pFun, decl.toExpr]
-          let rhsLookup ← mkAppM ``Option.bind #[fnOpt, ← mkAppM ``C11.lookupFunById #[rhs]]
-          let reflTy ← mkEq rhsLookup someFdef
-          let reflM ← mkFreshExprMVar reflTy
-          reflM.mvarId!.assign (← mkEqRefl someFdef)
-          return some (← mkAppM ``Eq.trans #[congrPf, reflM])
-    return none
+  g0.withContext do resolveFunLookupMeta? G a
+
+/-- Locate or synthesize `(fid, fdef, hlk : C11.lookupFunByName G.prog name = some (fid, fdef))`
+    in the current `MetaM` context, using `c11ProgExt` fast path when registered. -/
+def resolveFunLookupByNameMeta? (G : Expr) (name : String) :
+    MetaM (Option (Expr × Expr × Expr)) := do
+  let gTy ← whnf (← inferType G)
+  let gTyArgs := gTy.getAppArgs
+  let gProg := mkAppN (mkConst ``C11.IrisLogic.C11GS.prog) #[gTyArgs[0]!, gTyArgs[1]!, G]
+  let nameE := mkStrLit name
+  let lhsTarget ← mkAppM ``C11.lookupFunByName #[gProg, nameE]
+  let lctx ← getLCtx
+  -- 1. Direct local hypothesis `C11.lookupFunByName G.prog name = some (fid, fdef)`
+  for decl in lctx do
+    if decl.isImplementationDetail then continue
+    let ty ← instantiateMVars decl.type
+    if let some (_, lhs, rhs) := ty.eq? then
+      if rhs.isAppOfArity ``Option.some 2 then
+        if ← isDefEq lhs lhsTarget then
+          let pair ← whnf (rhs.getArg! 1)
+          if pair.isAppOfArity ``Prod.mk 4 then
+            return some (pair.getArg! 2, pair.getArg! 3, decl.toExpr)
+  -- 2. Look for `hp : G.prog = P`
+  let env ← getEnv
+  for decl in lctx do
+    if decl.isImplementationDetail then continue
+    let ty ← instantiateMVars decl.type
+    if let some (_, lhs, rhs) := ty.eq? then
+      if ← isDefEq lhs gProg then
+        -- 2a. Fast path: `c11ProgExt` registered constant `P`
+        if let .const pName _ := rhs.consumeMData then
+          if let some info := C11.Frontend.Macros.Meta.findC11FunByName? env pName name then
+            let pFun ← withLocalDeclD `p_tmp (← inferType gProg) fun p => do
+              let body ← mkAppM ``C11.lookupFunByName #[p, nameE]
+              mkLambdaFVars #[p] body
+            let congrPf ← mkAppM ``congrArg #[pFun, decl.toExpr]
+            let lkPf := mkConst info.lookupThm
+            let pf ← mkAppM ``Eq.trans #[congrPf, lkPf]
+            let fid := mkNatLit info.funIdx
+            let fdef := mkConst info.fnConst
+            return some (fid, fdef, pf)
+        -- 2b. Fallback for unregistered/manual `Program` defs
+        let funs ← whnf (← mkAppM ``C11.Program.funs #[rhs])
+        let mut cur := funs
+        let mut i := 0
+        let mut hit? : Option (Nat × Expr) := none
+        while cur.isAppOfArity ``List.cons 3 do
+          let fd := cur.getArg! 1
+          let fnName ← whnf (← mkAppM ``C11.FunDef.name #[fd])
+          if fnName == nameE then
+            hit? := some (i, fd)
+            break
+          cur := cur.getArg! 2
+          i := i + 1
+        let some (idx, fdef) := hit? | continue
+        let fid := mkNatLit idx
+        let pair ← mkAppM ``Prod.mk #[fid, fdef]
+        let somePair ← mkAppM ``Option.some #[pair]
+        let pFun ← withLocalDeclD `p_tmp (← inferType gProg) fun p => do
+          let body ← mkAppM ``C11.lookupFunByName #[p, nameE]
+          mkLambdaFVars #[p] body
+        let congrPf ← mkAppM ``congrArg #[pFun, decl.toExpr]
+        let rhsLookup ← mkAppM ``C11.lookupFunByName #[rhs, nameE]
+        let reflTy ← mkEq rhsLookup somePair
+        let reflM ← mkFreshExprMVar reflTy
+        reflM.mvarId!.assign (← mkEqRefl somePair)
+        return some (fid, fdef, ← mkAppM ``Eq.trans #[congrPf, reflM])
+  return none
 
 /-- Run `k` with `hfnPf` (if resolved) passed directly via a local lemma name in scope
     WITHOUT leaking `_c11_hfn` into the user's goal AND WITHOUT dropping sibling goals. -/
@@ -1257,13 +1725,15 @@ def matchSpatialRes? (_G p τ : Expr) (needFull : Bool) (ty : Expr) : MetaM (Opt
     unless ← isDefEq ty' τ do return none
     return some (.writable place lv)
   else if tyW.isAppOf ``C11.IrisLogic.Var then
-    if needFull then return none
     let args := tyW.getAppArgs
     if args.size < 5 then return none
     let slot := args[3]!
     let lv := args[4]!
     let slTy ← mkAppM ``C11.IrisLogic.Slot.ty #[slot]
     unless ← isDefEq slTy τ do return none
+    if needFull then
+      let slRo ← whnf (← mkAppM ``C11.IrisLogic.Slot.ro #[slot])
+      unless ← isDefEq slRo (mkConst ``Bool.false) do return none
     let slAid ← mkAppM ``C11.IrisLogic.Slot.aid #[slot]
     let slPtr ← mkAppM ``C11.initialDeclaredPtr #[slAid, τ]
     unless ← isDefEq slPtr p do return none

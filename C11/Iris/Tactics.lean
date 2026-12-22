@@ -2,7 +2,9 @@ module
 
 public import C11.Iris.Tactics.Core
 public import C11.Iris.Tactics.Step
+public import C11.Iris.Tactics.Eval
 public import C11.Iris.Tactics.Memory
+public import C11.Iris.Tactics.Layout
 public import C11.Iris.Tactics.Unseq
 public import C11.Iris.Tactics.Control
 public import C11.Iris.Tactics.Call

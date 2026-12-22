@@ -97,6 +97,8 @@ inductive RawExpr where
   | seq (e1 e2 : RawExpr)
   | unseq (e1 e2 : RawExpr)
   | call (fn : RawExpr) (args : List RawExpr) (expectedSig? : Option (RawType × List RawType) := none)
+  | constStruct (fields : List RawExpr)
+  | constArray (elems : List RawExpr)
   | span (s : Span) (e : RawExpr)
   deriving Repr
 
@@ -363,6 +365,10 @@ partial def rawExprToJson : RawExpr → Json
       ("sig", match sig? with
         | none => Json.null
         | some (r, ps) => Json.mkObj [("ret", toJson r), ("params", toJson ps)])]
+  | .constStruct fields =>
+    Json.mkObj [("k", Json.str "constStruct"), ("fields", Json.arr (fields.map rawExprToJson).toArray)]
+  | .constArray elems =>
+    Json.mkObj [("k", Json.str "constArray"), ("elems", Json.arr (elems.map rawExprToJson).toArray)]
   | .span _ e => rawExprToJson e
 
 partial def rawExprFromJson (j : Json) : Except String RawExpr := do
@@ -417,6 +423,12 @@ partial def rawExprFromJson (j : Json) : Except String RawExpr := do
         let ps ← sj.getObjValAs? (List RawType) "params"
         pure (some (r, ps))
     pure (.call fn args sig?)
+  | "constStruct" => do
+    let arr ← (← j.getObjVal? "fields").getArr?
+    pure (.constStruct (← arr.toList.mapM rawExprFromJson))
+  | "constArray" => do
+    let arr ← (← j.getObjVal? "elems").getArr?
+    pure (.constArray (← arr.toList.mapM rawExprFromJson))
   | other => .error s!"unknown RawExpr kind: {other}"
 
 instance : ToJson RawExpr := ⟨rawExprToJson⟩

@@ -2,6 +2,7 @@ module
 
 public import C11.Iris.Tactics.Core
 public import C11.Iris.Tactics.Step
+public import C11.Iris.Tactics.Eval
 public import C11.Iris.Tactics.Memory
 public import C11.Iris.Tactics.Unseq
 
@@ -11,10 +12,15 @@ public import C11.Iris.Tactics.Unseq
 # Control-Flow, Variable-Lifecycle & Forward Symbolic Execution Tactics
 
 Provides:
-- `c11_bind_params` / `c11_enter_fn` — binds function parameters into `Var`
-  hypotheses (supporting mutable & `const` parameters) and enters the entry block.
-- `c11_alloc_locals` — allocates scope declarations into `VarRaw` hypotheses.
-- `c11_init` — runs `wp_resume_initDecl_var`, upgrading `VarRaw` → `Var`.
+- `c11_bind_params [h1, ...]` / `c11_enter_fn` — binds function parameters into
+  concrete-slot `Var` hypotheses (supporting mutable & `const` parameters) and
+  enters the entry block with zero `hd*`/`ht*`/`hro*` boilerplate.
+- `c11_alloc_locals [h1, ...]` — allocates scope declarations into concrete-slot
+  `VarRaw` hypotheses.
+- `c11_init [as H]` — locates `VarRaw` via `resolveFunLookupMeta?` and runs
+  `wp_resume_initDecl_var`, upgrading `VarRaw` → `Var` in place.
+- `c11_open_var H [as [Hl, Hw]]` / `c11_close_var Hl Hw as H` — splits/merges
+  mutable `Var` ↔ `SlotLife ∗ Writable`.
 - `c11_pop_scope` — pops departing scope's `Var`/`VarRaw` hypotheses.
 - `c11_return` — pops remaining scopes/params and resumes the caller.
 - `c11_loop <I>` — ergonomic single-header loop wrapper over `wp_header`.
@@ -82,99 +88,419 @@ theorem tac_c11_ret_var {Δ Δ'' : IProp GF}
   iapply wp_transfer_ret_var a sl restParams v ks fdef lv hfn hscopes hparams $$ Hvar
   iapply hcont $$ HΔ''
 
+theorem tac_c11_init_var {Δ Δ'' Δ''' : IProp GF}
+    (a : Activation) (sl : Slot) (next : BlockId) (fdef : FunDef)
+    (lv : LoadedVal) (newBs : List C11.MemByte) (ks : List Frame)
+    (hfn : a.fn.bind (lookupFunById G.prog) = some fdef)
+    (hslot : C11.lookupSlot a sl.did = some sl.aid)
+    (hty : C11.lookupDeclType fdef sl.did = some sl.ty)
+    (henc : C11.encodeObj G.prog.tagEnv sl.ty lv = some newBs)
+    (hlen_new : newBs.length = C11.sizeof G.prog.tagEnv sl.ty)
+    (hrep : C11.Represents G.prog.tagEnv sl.ty newBs lv)
+    (hsplit : Δ ⊣⊢ Δ'' ∗ VarRaw (GF := GF) sl)
+    (hlater : Δ'' ⊢ ▷ Δ''')
+    (hcont : Δ''' ∗ Var (GF := GF) sl lv ⊢ WP (ExecExpr.transfer a (.block next) ks) @ s; E {{ Φ }}) :
+    Δ ⊢ WP (ExecExpr.resume (.stmt a (.initDecl sl.did next)) (.loaded lv) ks) @ s; E {{ Φ }} := by
+  iintro HΔ
+  icases hsplit.mp $$ HΔ with ⟨HΔ'', Hraw⟩
+  iapply wp_resume_initDecl_var a sl next fdef lv newBs ks hfn hslot hty henc hlen_new hrep $$ Hraw
+  have h1 : Δ'' ⊢ ▷ (Var (GF := GF) sl lv -∗ WP (ExecExpr.transfer a (.block next) ks) @ s; E {{ Φ }}) :=
+    hlater.trans (later_mono (wand_intro hcont))
+  iapply h1 $$ HΔ''
+
+theorem tac_c11_open_var {Δ Δ' Q : IProp GF} (sl : Slot) (v : LoadedVal)
+    (hro : sl.ro = false)
+    (hsplit : Δ ⊣⊢ Δ' ∗ Var (GF := GF) sl v)
+    (hcont : (Δ' ∗ SlotLife (GF := GF) sl) ∗ Writable (sl.place G.prog.tagEnv) sl.ty v ⊢ Q) :
+    Δ ⊢ Q := by
+  iintro HΔ
+  icases hsplit.mp $$ HΔ with ⟨HΔ', Hv⟩
+  icases (var_open_writable (GF := GF) hro).mp $$ Hv with ⟨Hl, Hw⟩
+  iapply hcont
+  iframe HΔ' Hl Hw
+
+theorem tac_c11_close_var {Δ Δ' Q : IProp GF} (sl : Slot) (v : LoadedVal)
+    (hro : sl.ro = false)
+    (hsplit : Δ ⊣⊢ Δ' ∗ (SlotLife (GF := GF) sl ∗ Writable (sl.place G.prog.tagEnv) sl.ty v))
+    (hcont : Δ' ∗ Var (GF := GF) sl v ⊢ Q) :
+    Δ ⊢ Q := by
+  iintro HΔ
+  icases hsplit.mp $$ HΔ with ⟨HΔ', Hl, Hw⟩
+  iapply hcont
+  iframe HΔ'
+  iapply (var_open_writable (GF := GF) hro).mpr
+  iframe Hl Hw
+
 end ControlTacHelpers
 
 public meta section
 
 open Lean Elab Tactic Meta Qq Iris Iris.ProofMode
 
-/-- Bind all remaining `bindParams` entries into bundled `Var` hypotheses. -/
-syntax "c11_bind_params" : tactic
-elab_rules : tactic
-  | `(tactic| c11_bind_params) => do
-    for _ in [0:32] do
-      stripLaters
-      let g0 ← getMainGoal
-      let some e ← g0.withContext do
-        let t0 ← instantiateMVars (← g0.getType)
-        let some irisG := parseIrisGoal? t0 | return none
-        let some (_, _, _, _, eRaw, _) := parseWpApp? irisG.goal | return none
-        return some (← whnfHead eRaw)
-        | break
-      unless e.isAppOfArity ``C11.ExecExpr.bindParams 6 do break
+/-- Derive a fresh `AllocId` name and `Var`/`VarRaw` name for a `DeclId` expression. -/
+def mkSlotNames (prefixStr : String) (didE : Expr) (userName? : Option Name) : MetaM (Name × Name) := do
+  let didW ← whnf didE
+  let suffix := match didW.rawNatLit? with
+    | some n => toString n
+    | none => "x"
+  let aidName ← mkFreshUserName (Name.mkSimple s!"aid_{suffix}")
+  let hName ← match userName? with
+    | some n => pure n
+    | none => mkFreshUserName (Name.mkSimple s!"{prefixStr}_{suffix}")
+  return (aidName, hName)
+
+/-- Core implementation of `c11_bind_params` using `wp_bindParams_cons_slot`. -/
+def elabC11BindParams (userNames : Array Name) : TacticM Unit := do
+  let mut idx := 0
+  while true do
+    stripLaters
+    let g0 ← getMainGoal
+    let some (didE, constParamsE, remIsNil) ← g0.withContext do
+      let t0 ← instantiateMVars (← g0.getType)
+      let some irisG := parseIrisGoal? t0 | return none
+      let some (_, _, _, _, eRaw, _) := parseWpApp? irisG.goal | return none
+      let e ← whnfHead eRaw
+      unless e.isAppOfArity ``C11.ExecExpr.bindParams 6 do return none
       let rem ← whnf (e.getArg! 1)
       if rem.isAppOf ``List.nil then
-        evalTactic (← `(tactic| (iapply C11.IrisLogic.wp_bindParams_nil_any; iintro !>; c11_norm)))
-        break
-      unless rem.isAppOfArity ``List.cons 3 do break
-      evalTactic (← `(tactic| (
-        iapply C11.IrisLogic.wp_bindParams_cons_var
-          _ _ _ _ _ _ _ _ _ _ _ rfl (by c11_arith)
-          (by first | exact C11.IrisLogic.encodeObj_int_ok _ _ _ (by c11_arith)
-                    | exact C11.IrisLogic.encodeObj_ptr_ok _ _ _ _
-                    | (simp [C11.encodeObj, C11.typeDepth, C11.typeDepthAux, C11.encodeObjAux]; done))
-          (by c11_arith)
-          (by first | exact C11.IrisLogic.represents_int_ok _ _ _ (by c11_arith)
-                    | exact C11.IrisLogic.represents_ptr_ok _ _ _ _ (by c11_arith)
-                    | (c11_arith))
-        iintro !> %_sl %_hsl Hvar
-        c11_norm)))
-
-/-- Allocate all remaining `enterScope` declarations into bundled `VarRaw` hypotheses. -/
-syntax "c11_alloc_locals" : tactic
-elab_rules : tactic
-  | `(tactic| c11_alloc_locals) => do
-    for _ in [0:32] do
-      stripLaters
-      let g0 ← getMainGoal
-      let some e ← g0.withContext do
-        let t0 ← instantiateMVars (← g0.getType)
-        let some irisG := parseIrisGoal? t0 | return none
-        let some (_, _, _, _, eRaw, _) := parseWpApp? irisG.goal | return none
-        return some (← whnfHead eRaw)
-        | break
-      unless e.isAppOfArity ``C11.ExecExpr.enterScope 7 do break
-      let rem ← whnf (e.getArg! 2)
-      if rem.isAppOf ``List.nil then
-        evalTactic (← `(tactic| (iapply C11.IrisLogic.wp_enterScope_nil; iintro !>; c11_norm)))
-        break
-      unless rem.isAppOfArity ``List.cons 3 do break
-      evalTactic (← `(tactic| (
-        iapply C11.IrisLogic.wp_enterScope_cons_raw _ _ _ _ _ _ _ _ (by c11_arith)
-        iintro !> %_sl %_hsl Hraw
-        c11_norm)))
-
-/-- Enter a function: bind all parameters, step CFG entry, and allocate initial scope locals. -/
-macro "c11_enter_fn" : tactic =>
-  `(tactic| (
-    c11_norm
-    try c11_bind_params
-    try c11_cfg
-    try c11_alloc_locals
-    try c11_cfg))
-
-/-- Initialize a local `VarRaw` declaration using `wp_resume_initDecl_var`. -/
-syntax "c11_init" : tactic
-elab_rules : tactic
-  | `(tactic| c11_init) => do
+        return some (mkNatLit 0, e.getArg! 5, true)
+      unless rem.isAppOfArity ``List.cons 3 do return none
+      let hd ← whnf (rem.getArg! 1)
+      unless hd.isAppOfArity ``Prod.mk 4 do return none
+      return some (hd.getArg! 2, e.getArg! 5, false)
+      | break
+    if remIsNil then
+      evalTactic (← `(tactic| (iapply C11.IrisLogic.wp_bindParams_nil_any; iintro !>; c11_norm)))
+      break
+    let roStx ← g0.withContext do
+      let roE ← whnf (← mkAppM ``List.contains #[constParamsE, didE])
+      if roE.isConstOf ``Bool.true then `(true) else `(false)
+    let userName? := if idx < userNames.size then some userNames[idx]! else none
+    let (aidName, hName) ← g0.withContext do mkSlotNames "Hvar" didE userName?
+    let aidId := mkIdent aidName
+    let hId := mkIdent hName
     evalTactic (← `(tactic| (
-      iapply C11.IrisLogic.wp_resume_initDecl_var
-        _ _ _ _ _ _ _ (by assumption) rfl rfl
+      iapply C11.IrisLogic.wp_bindParams_cons_slot
+        _ _ _ _ _ _ _ _ _ _ _ $roStx
+        (by first | rfl | (simp only [c11_simp]; rfl))
+        (by c11_arith)
         (by first | exact C11.IrisLogic.encodeObj_int_ok _ _ _ (by c11_arith)
                   | exact C11.IrisLogic.encodeObj_ptr_ok _ _ _ _
-                  | rfl)
+                  | (simp [C11.encodeObj, C11.typeDepth, C11.typeDepthAux, C11.encodeObjAux]; done))
         (by c11_arith)
         (by first | exact C11.IrisLogic.represents_int_ok _ _ _ (by c11_arith)
                   | exact C11.IrisLogic.represents_ptr_ok _ _ _ _ (by c11_arith)
                   | c11_arith)
-      iintro !> Hvar
+        (by first | rfl | decide)
+      iintro !> %$aidId:ident $hId:ident
       c11_norm)))
+    idx := idx + 1
 
-/-- Ergonomic single-header loop rule over `wp_header`. -/
+/-- Core implementation of `c11_alloc_locals` using `wp_enterScope_cons_slot`. -/
+def elabC11AllocLocals (userNames : Array Name) : TacticM Unit := do
+  let mut idx := 0
+  while true do
+    stripLaters
+    let g0 ← getMainGoal
+    let some (didE, constDeclsE, remIsNil) ← g0.withContext do
+      let t0 ← instantiateMVars (← g0.getType)
+      let some irisG := parseIrisGoal? t0 | return none
+      let some (_, _, _, _, eRaw, _) := parseWpApp? irisG.goal | return none
+      let e ← whnfHead eRaw
+      unless e.isAppOfArity ``C11.ExecExpr.enterScope 7 do return none
+      let rem ← whnf (e.getArg! 2)
+      if rem.isAppOf ``List.nil then
+        return some (mkNatLit 0, e.getArg! 6, true)
+      unless rem.isAppOfArity ``List.cons 3 do return none
+      let hd ← whnf (rem.getArg! 1)
+      unless hd.isAppOfArity ``Prod.mk 4 do return none
+      return some (hd.getArg! 2, e.getArg! 6, false)
+      | break
+    if remIsNil then
+      let constDeclsStx ← g0.withContext do Term.exprToSyntax constDeclsE
+      evalTactic (← `(tactic| (iapply C11.IrisLogic.wp_enterScope_nil _ _ _ _ _ $constDeclsStx; iintro !>; c11_norm)))
+      break
+    let roStx ← g0.withContext do
+      let roE ← whnf (← mkAppM ``List.contains #[constDeclsE, didE])
+      if roE.isConstOf ``Bool.true then `(true) else `(false)
+    let userName? := if idx < userNames.size then some userNames[idx]! else none
+    let (aidName, hName) ← g0.withContext do mkSlotNames "Hraw" didE userName?
+    let aidId := mkIdent aidName
+    let hId := mkIdent hName
+    evalTactic (← `(tactic| (
+      iapply C11.IrisLogic.wp_enterScope_cons_slot _ _ _ _ _ _ _ _ $roStx (by c11_arith) _ (by first | rfl | decide)
+      iintro !> %$aidId:ident $hId:ident
+      c11_norm)))
+    idx := idx + 1
+
+/-- Bind all remaining `bindParams` entries into concrete-slot `Var` hypotheses. -/
+syntax "c11_bind_params" (" [" ident,* "]")? : tactic
+elab_rules : tactic
+  | `(tactic| c11_bind_params) => elabC11BindParams #[]
+  | `(tactic| c11_bind_params [$hs,*]) => elabC11BindParams (hs.getElems.map (·.getId))
+
+/-- Allocate all remaining `enterScope` declarations into concrete-slot `VarRaw` hypotheses. -/
+syntax "c11_alloc_locals" (" [" ident,* "]")? : tactic
+elab_rules : tactic
+  | `(tactic| c11_alloc_locals) => elabC11AllocLocals #[]
+  | `(tactic| c11_alloc_locals [$hs,*]) => elabC11AllocLocals (hs.getElems.map (·.getId))
+
+/-- Enter a function: bind all parameters, step CFG entry, and allocate initial scope locals. -/
+syntax "c11_enter_fn" (" [" ident,* "]")? (" [" ident,* "]")? : tactic
+elab_rules : tactic
+  | `(tactic| c11_enter_fn) => do
+    evalTactic (← `(tactic| (c11_norm; try c11_bind_params; try c11_cfg; try c11_alloc_locals; try c11_cfg)))
+  | `(tactic| c11_enter_fn [$ps,*]) => do
+    evalTactic (← `(tactic| (c11_norm; try c11_bind_params [$ps,*]; try c11_cfg; try c11_alloc_locals; try c11_cfg)))
+  | `(tactic| c11_enter_fn [$ps,*] [$ls,*]) => do
+    evalTactic (← `(tactic| (c11_norm; try c11_bind_params [$ps,*]; try c11_cfg; try c11_alloc_locals [$ls,*]; try c11_cfg)))
+
+/-- Core implementation of `c11_init` upgrading `VarRaw` to `Var` via `tac_c11_init_var`. -/
+def elabC11Init (asName? : Option Name) : TacticM Unit := do
+  runC11Wp `c11_init fun mvar {bi, GF, hlc, G, kind, ehyps, hyps, ..} => do
+    let .wp wpFn instWp sWp E eRaw Φ := kind
+      | throwIPMError "c11_init requires a `WP` goal"
+    let e ← whnfHead eRaw
+    unless e.isAppOfArity ``C11.ExecExpr.resume 3 do
+      throwIPMError m!"c11_init: expected `resume (initDecl did next) v ks`, got {e}"
+    let k ← whnf (e.getArg! 0)
+    unless k.isAppOfArity ``C11.Frame.stmt 2 do
+      throwIPMError m!"c11_init: expected `Frame.stmt`, got {k}"
+    let a := k.getArg! 0
+    let sk ← whnf (k.getArg! 1)
+    unless sk.isAppOfArity ``C11.StmtCont.initDecl 2 do
+      throwIPMError m!"c11_init: expected `StmtCont.initDecl`, got {sk}"
+    let did := sk.getArg! 0
+    let next := sk.getArg! 1
+    let vRaw := e.getArg! 1
+    let ks := e.getArg! 2
+    let some (fdef, hfn) ← resolveFnPair? G a
+      | throwIPMError "c11_init: cannot resolve function lookup for current activation"
+    let slotOpt ← whnf (← mkAppM ``C11.lookupSlot #[a, did])
+    unless slotOpt.isAppOfArity ``Option.some 2 do
+      throwIPMError m!"c11_init: `lookupSlot a {did}` did not reduce to `some aid`, got {slotOpt}"
+    let aid := slotOpt.getArg! 1
+    let found ← hyps.removeG false fun name vid pBool ty => do
+      if isTrue pBool then return none
+      let tyW := ty.consumeMData
+      if tyW.isAppOfArity ``C11.IrisLogic.VarRaw 4 then
+        let sl := tyW.getArg! 3
+        let slAid ← whnf (← mkProjection sl `aid)
+        if ← isDefEq slAid aid then
+          return some (name, vid, sl)
+      return none
+    let some ⟨(oldName, vid, sl), eΔ'', hyps'', _, _, _, _, pfSplit⟩ := found
+      | throwIPMError m!"c11_init: cannot find `VarRaw` for ({did}, {aid})"
+    let slTy ← whnf (← mkProjection sl `ty)
+    let (lv, newBs, isInt, intArgs?, ptrArgs?) ← (do
+      if slTy.isAppOfArity ``C11.CType.int 1 then
+        let τi := slTy.getArg! 0
+        let some (τi', n) ← extractIntVal? vRaw
+          | throwIPMError m!"c11_init: initializer is not a concrete int value: {vRaw}"
+        unless ← isDefEq τi τi' do
+          throwIPMError m!"c11_init: int type mismatch ({τi} vs {τi'})"
+        let ov ← mkAppM ``C11.ObjVal.int #[τi, n]
+        let lv ← mkAppM ``C11.LoadedVal.specified #[ov]
+        let bs ← mkAppM ``C11.encodeInt #[τi, n]
+        return (lv, bs, true, some (τi, n), none)
+      else if slTy.isAppOfArity ``C11.CType.ptr 2 then
+        let qual := slTy.getArg! 0
+        let pt := slTy.getArg! 1
+        let some tgt ← extractPtrVal? vRaw
+          | throwIPMError m!"c11_init: initializer is not a concrete pointer value: {vRaw}"
+        let ov ← mkAppM ``C11.ObjVal.ptr #[tgt]
+        let lv ← mkAppM ``C11.LoadedVal.specified #[ov]
+        let bs ← mkAppM ``C11.encodePtr #[tgt]
+        return (lv, bs, false, none, some (qual, pt, tgt))
+      else
+        throwIPMError m!"c11_init: unsupported local type {slTy}")
+    let gTy ← whnf (← inferType G)
+    let gTyArgs := gTy.getAppArgs
+    let gProg := mkAppN (mkConst ``C11.IrisLogic.C11GS.prog) #[gTyArgs[0]!, gTyArgs[1]!, G]
+    let te ← mkAppM ``C11.Program.tagEnv #[gProg]
+    let hslot ← mkFreshExprMVar (← mkEq (← mkAppM ``C11.lookupSlot #[a, ← mkProjection sl `did]) (← mkAppM ``Option.some #[← mkProjection sl `aid]))
+    solveEvalSideOrGoal hslot
+    let hty ← mkFreshExprMVar (← mkEq (← mkAppM ``C11.lookupDeclType #[fdef, ← mkProjection sl `did]) (← mkAppM ``Option.some #[← mkProjection sl `ty]))
+    solveEvalSideOrGoal hty
+    let henc ← if isInt then
+        let (τi, n) := intArgs?.get!
+        applyWithSides ``C11.IrisLogic.encodeObj_int_ok #[some te, some τi, some n]
+      else
+        let (qual, pt, tgt) := ptrArgs?.get!
+        mkAppOptM ``C11.IrisLogic.encodeObj_ptr_ok #[some te, some qual, some pt, some tgt]
+    let hlenTy ← mkEq (← mkAppM ``List.length #[newBs]) (← mkAppM ``C11.sizeof #[te, slTy])
+    let hlen ← mkFreshExprMVar hlenTy
+    solveEvalSideOrGoal hlen
+    let hrep ← if isInt then
+        let (τi, n) := intArgs?.get!
+        applyWithSides ``C11.IrisLogic.represents_int_ok #[some te, some τi, some n]
+      else
+        let (qual, pt, tgt) := ptrArgs?.get!
+        let hsz ← mkFreshExprMVar (← mkEq (← mkAppM ``C11.sizeof #[te, slTy]) (mkNatLit 8))
+        solveEvalSideOrGoal hsz
+        mkAppOptM ``C11.IrisLogic.represents_ptr_ok #[some te, some qual, some pt, some tgt, some hsz]
+    let ⟨eΔ''', hyps''', pfLater⟩ ← iModAction hyps'' q(modality_laterN 1)
+    let newName : Name := match asName? with
+      | some n => n
+      | none =>
+        let s := oldName.toString
+        if s.startsWith "Hraw" then
+          Name.mkSimple ("Hvar" ++ s.drop 4)
+        else
+          oldName
+    let newHyp : Q(IProp $GF) ← pure (mkAppN (mkConst ``C11.IrisLogic.Var) #[GF, hlc, G, sl, lv])
+    let ⟨_, hypsCont, pfAdd⟩ := hyps'''.add bi newName vid q(false) newHyp
+    let tgtBlock ← mkAppM ``C11.Target.block #[next]
+    let eNext ← mkAppM ``C11.ExecExpr.transfer #[a, tgtBlock, ks]
+    let ipropGF ← mkAppM ``Iris.IProp #[GF]
+    let nextGoal : Q(IProp $GF) :=
+      mkAppN wpFn #[ipropGF, mkConst ``C11.ExecExpr, mkConst ``C11.Val,
+        mkConst ``Iris.Stuckness, instWp, sWp, E, eNext, Φ]
+    let pfCont ← addBIGoal hypsCont nextGoal
+    let pfAddMp ← mkAppM ``Iris.BI.BIBase.BiEntails.mp #[pfAdd]
+    let pfCont' ← mkAppM ``Iris.BI.Entails.trans #[pfAddMp, pfCont]
+    let pf ← mkAppOptM ``C11.IrisLogic.tac_c11_init_var
+      #[some GF, some hlc, some G, some sWp, some E, some Φ, some ehyps, some eΔ'', some eΔ''',
+        some a, some sl, some next, some fdef, some lv, some newBs, some ks,
+        some hfn, some hslot, some hty, some henc, some hlen, some hrep,
+        some pfSplit, some pfLater, some pfCont']
+    mvar.assign pf
+  runC11Norm
+
+/-- Initialize a local `VarRaw` declaration into `Var` in place. -/
+syntax "c11_init" (" as " ident)? : tactic
+elab_rules : tactic
+  | `(tactic| c11_init) => elabC11Init none
+  | `(tactic| c11_init as $h:ident) => elabC11Init (some h.getId)
+
+/-- Open a mutable `Var sl v` into `SlotLife sl` and `Writable (sl.place ...) sl.ty v`. -/
+syntax "c11_open_var " ident " as " "[" ident ", " ident "]" : tactic
+elab_rules : tactic
+  | `(tactic| c11_open_var $hv:ident as [$hl:ident, $hw:ident]) => do
+    ProofModeM.runTactic `c11_open_var fun mvar {u, prop, bi, e := ehyps, hyps, goal, ..} => do
+      let .defEq _ ← isLevelDefEqQ u 0 | throwIPMError "expected IProp"
+      let ~q(IProp $GF) := prop | throwIPMError "expected IProp"
+      let ~q(UPred.instBIUPred) := bi | throwIPMError "expected UPred.instBIUPred"
+      let found ← hyps.removeG false fun name _ pBool ty => do
+        if name != hv.getId then return none
+        if isTrue pBool then return none
+        let tyW := ty.consumeMData
+        if tyW.isAppOfArity ``C11.IrisLogic.Var 5 then
+          let args := tyW.getAppArgs
+          return some (args[1]!, args[2]!, args[3]!, args[4]!)
+        return none
+      let some ⟨(hlc, G, sl, v), eΔ', hyps', _, _, _, _, pfSplit⟩ := found
+        | throwIPMError m!"c11_open_var: hypothesis `{hv.getId}` is not a `Var`"
+      let slRo ← whnf (← mkAppM ``C11.IrisLogic.Slot.ro #[sl])
+      let hroPf ←
+        if ← isDefEq slRo (mkConst ``Bool.false) then
+          mkEqRefl (mkConst ``Bool.false)
+        else
+          let hroTy ← mkEq slRo (mkConst ``Bool.false)
+          let mut found? : Option Expr := none
+          for decl in ← getLCtx do
+            if decl.isImplementationDetail then continue
+            let dty ← instantiateMVars decl.type
+            if ← withTransparency .reducible (isDefEq dty hroTy) then
+              found? := some decl.toExpr; break
+            if let some (_, dl, dr) := dty.eq? then
+              if (← isDefEq dr slRo) && (← isDefEq dl (mkConst ``Bool.false)) then
+                found? := some (← mkEqSymm decl.toExpr); break
+          match found? with
+          | some pf => pure pf
+          | none => throwIPMError m!"c11_open_var: variable slot `{sl}` is read-only (`const`) or `sl.ro = false` is not in scope"
+      let gTy ← whnf (← inferType G)
+      let gTyArgs := gTy.getAppArgs
+      let gProg := mkAppN (mkConst ``C11.IrisLogic.C11GS.prog) #[gTyArgs[0]!, gTyArgs[1]!, G]
+      let te ← mkAppM ``C11.Program.tagEnv #[gProg]
+      let place ← whnf (← mkAppM ``C11.IrisLogic.Slot.place #[sl, te])
+      let slTy ← whnf (← mkAppM ``C11.IrisLogic.Slot.ty #[sl])
+      let lifeHyp : Q(IProp $GF) ← pure (mkAppN (mkConst ``C11.IrisLogic.SlotLife) #[GF, hlc, G, sl])
+      let wrHyp : Q(IProp $GF) ← pure (mkAppN (mkConst ``C11.IrisLogic.Writable) #[GF, hlc, G, place, slTy, v])
+      let vid1 ← mkFreshIVarId false
+      let vid2 ← mkFreshIVarId false
+      let ⟨_, hyps1, pfAdd1⟩ := hyps'.add bi hl.getId vid1 q(false) lifeHyp
+      let ⟨_, hyps2, pfAdd2⟩ := hyps1.add bi hw.getId vid2 q(false) wrHyp
+      let mCont ← addBIGoal hyps2 goal
+      let pfAdd1Mp ← mkAppM ``Iris.BI.BIBase.BiEntails.mp #[pfAdd1]
+      let pfAdd2Mp ← mkAppM ``Iris.BI.BIBase.BiEntails.mp #[pfAdd2]
+      let pfWrRfl ← mkAppOptM ``Iris.BI.BIBase.Entails.rfl #[none, none, some wrHyp]
+      let pfCongr ← mkAppM ``Iris.BI.sep_mono #[pfAdd1Mp, pfWrRfl]
+      let pfStep1 ← mkAppM ``Iris.BI.Entails.trans #[pfAdd2Mp, mCont]
+      let pfStep2 ← mkAppM ``Iris.BI.Entails.trans #[pfCongr, pfStep1]
+      let pf ← mkAppOptM ``C11.IrisLogic.tac_c11_open_var
+        #[some GF, some hlc, some G, some ehyps, some eΔ', some goal, some sl, some v,
+          some hroPf, some pfSplit, some pfStep2]
+      mvar.assign pf
+    runC11Norm
+
+/-- Close `SlotLife sl` and `Writable (sl.place ...) sl.ty v` back into `Var sl v`. -/
+syntax "c11_close_var " ident ident " as " ident : tactic
+elab_rules : tactic
+  | `(tactic| c11_close_var $hl:ident $hw:ident as $hv:ident) => do
+    ProofModeM.runTactic `c11_close_var fun mvar {u, prop, bi, e := ehyps, hyps, goal, ..} => do
+      let .defEq _ ← isLevelDefEqQ u 0 | throwIPMError "expected IProp"
+      let ~q(IProp $GF) := prop | throwIPMError "expected IProp"
+      let ~q(UPred.instBIUPred) := bi | throwIPMError "expected UPred.instBIUPred"
+      let found1 ← hyps.removeG false fun name _ pBool ty => do
+        if name != hl.getId then return none
+        if isTrue pBool then return none
+        let tyW := ty.consumeMData
+        if tyW.isAppOfArity ``C11.IrisLogic.SlotLife 4 then
+          let args := tyW.getAppArgs
+          return some (args[1]!, args[2]!, args[3]!)
+        return none
+      let some ⟨(hlc, G, sl), eΔ1, hyps1, _, outLife, _, _, pfSplit1⟩ := found1
+        | throwIPMError m!"c11_close_var: hypothesis `{hl.getId}` is not a `SlotLife`"
+      let found2 ← hyps1.removeG false fun name _ pBool ty => do
+        if name != hw.getId then return none
+        if isTrue pBool then return none
+        let tyW := ty.consumeMData
+        if tyW.isAppOfArity ``C11.IrisLogic.Writable 6 then
+          let args := tyW.getAppArgs
+          return some args[5]!
+        return none
+      let some ⟨v, eΔ2, hyps2, _, outWr, _, _, pfSplit2⟩ := found2
+        | throwIPMError m!"c11_close_var: hypothesis `{hw.getId}` is not a `Writable`"
+      let slRo ← whnf (← mkAppM ``C11.IrisLogic.Slot.ro #[sl])
+      let hroPf ←
+        if ← isDefEq slRo (mkConst ``Bool.false) then
+          mkEqRefl (mkConst ``Bool.false)
+        else
+          let hroTy ← mkEq slRo (mkConst ``Bool.false)
+          let mut found? : Option Expr := none
+          for decl in ← getLCtx do
+            if decl.isImplementationDetail then continue
+            let dty ← instantiateMVars decl.type
+            if ← withTransparency .reducible (isDefEq dty hroTy) then
+              found? := some decl.toExpr; break
+            if let some (_, dl, dr) := dty.eq? then
+              if (← isDefEq dr slRo) && (← isDefEq dl (mkConst ``Bool.false)) then
+                found? := some (← mkEqSymm decl.toExpr); break
+          match found? with
+          | some pf => pure pf
+          | none => throwIPMError m!"c11_close_var: variable slot `{sl}` is read-only (`const`) or `sl.ro = false` is not in scope"
+      let pfBoth ← mkAppOptM ``C11.IrisLogic.bi_split_append
+        #[some GF, some ehyps, some eΔ1, some eΔ2, some outLife, some outWr,
+          some pfSplit1, some pfSplit2]
+      let varHyp : Q(IProp $GF) ← pure (mkAppN (mkConst ``C11.IrisLogic.Var) #[GF, hlc, G, sl, v])
+      let vid ← mkFreshIVarId false
+      let ⟨_, hypsCont, pfAdd⟩ := hyps2.add bi hv.getId vid q(false) varHyp
+      let pfCont ← addBIGoal hypsCont goal
+      let pfCont' ← mkAppM ``Iris.BI.Entails.trans #[← mkAppM ``Iris.BI.BIBase.BiEntails.mp #[pfAdd], pfCont]
+      let pf ← mkAppOptM ``C11.IrisLogic.tac_c11_close_var
+        #[some GF, some hlc, some G, some ehyps, some eΔ2, some goal, some sl, some v,
+          some hroPf, some pfBoth, some pfCont']
+      mvar.assign pf
+    runC11Norm
+
+/-- Ergonomic single-header loop rule over `wp_header_ks` / `wp_header` (works inside callees too!). -/
 syntax "c11_loop " term : tactic
 elab_rules : tactic
   | `(tactic| c11_loop $inv:term) => do
-    evalTactic (← `(tactic| (iapply (C11.IrisLogic.wp_header _ _ $inv))))
+    evalTactic (← `(tactic| (first
+      | iapply (C11.IrisLogic.wp_header _ _ $inv)
+      | iapply (C11.IrisLogic.wp_header_ks _ _ _ $inv))))
 
 /-- Match a `Var sl lv` or `VarRaw sl` spatial hypothesis against `(did, aid)`. -/
 def matchSlotRes? (_did aid : Expr) (ty : Expr) : MetaM (Option (Bool × Expr × Option Expr)) := do
@@ -401,7 +727,7 @@ syntax "c11_pop_scope" : tactic
 elab_rules : tactic
   | `(tactic| c11_pop_scope) => do
     let mut didAny := false
-    for _ in [0:32] do
+    while true do
       if ← elabC11PopSlot then
         didAny := true
         continue
@@ -420,7 +746,7 @@ elab_rules : tactic
     let _ ← tryTac (← `(tactic| c11_norm))
     let _ ← tryTac (← `(tactic| c11_step))
     let mut didAny := false
-    for _ in [0:64] do
+    while true do
       stripLaters
       if ← elabC11PopSlot then
         didAny := true
@@ -504,10 +830,17 @@ def elabC11Forward (fuel : Nat) : TacticM Unit := do
         let ei ← whnf (k.getArg! 1)
         if ei.isAppOf ``C11.EItem.callFn || ei.isAppOf ``C11.EItem.callTuple || ei.isAppOf ``C11.EItem.free then
           break
-    -- Step in deterministic priority order (never crossing branches/calls/malloc)
+    -- Step in deterministic priority order (try whole-expression `c11_eval` / `c11_store`
+    -- BEFORE `c11_step` so shared reads and first `VarRaw` stores don't split and stall!)
+    if e.isAppOfArity ``C11.ExecExpr.expr 3 then
+      if ← tryTac (← `(tactic| c11_eval)) then continue
+      let term ← whnf (e.getArg! 1)
+      if term.isAppOf ``C11.Term.store then
+        if ← tryTac (← `(tactic| c11_store)) then continue
     if ← tryTac (← `(tactic| c11_step)) then continue
     if ← tryTac (← `(tactic| c11_load)) then continue
     if ← tryTac (← `(tactic| c11_store)) then continue
+    if ← tryTac (← `(tactic| c11_init)) then continue
     break
 
 syntax "c11_forward" (colGt num)? : tactic

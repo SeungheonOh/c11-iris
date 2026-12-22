@@ -74,6 +74,55 @@ def VarRaw (sl : Slot) : IProp GF :=
 theorem Var_split_merge (sl : Slot) (v : LoadedVal) :
     Var (GF := GF) sl v ⊣⊢ SlotLife sl ∗ VarPts sl v := .rfl
 
+/-- Fractional remainder of a `Var` (keeps `SlotLife` and `StoreOK`/writability if mutable
+    while loaning out read-only `PointsTo` shares during compositional evaluation). -/
+def VarFrac (sl : Slot) (q : Qp) (v : LoadedVal) : IProp GF :=
+  let x := sl.place G.prog.tagEnv
+  iprop(SlotLife sl ∗
+    if sl.ro then
+      PointsTo x.am x.eff x.ptr sl.ty q v
+    else
+      WritableFrac x sl.ty q v)
+
+theorem varFrac_split_half (sl : Slot) (q : Qp) (v : LoadedVal) :
+    VarFrac (GF := GF) sl q v ⊣⊢
+      VarFrac sl (Qp.half q) v ∗
+      PointsTo (sl.place G.prog.tagEnv).am (sl.place G.prog.tagEnv).eff
+        (sl.place G.prog.tagEnv).ptr sl.ty (Qp.half q) v := by
+  unfold VarFrac
+  cases hro : sl.ro
+  · simp only [Bool.false_eq_true, ↓reduceIte]
+    have h := writableFrac_split_half (GF := GF) (sl.place G.prog.tagEnv) sl.ty q v
+    constructor
+    · iintro ⟨Hl, Hw⟩
+      icases h.mp $$ Hw with ⟨Hw1, Hp2⟩
+      isplitl [Hl Hw1]; · iframe Hl Hw1
+      · iexact Hp2
+    · iintro ⟨⟨Hl, Hw1⟩, Hp2⟩
+      iframe Hl
+      iapply h.mpr; iframe Hw1 Hp2
+  · simp only [↓reduceIte]
+    have h := pt_split_half (GF := GF) (sl.place G.prog.tagEnv).am (sl.place G.prog.tagEnv).eff
+      (sl.place G.prog.tagEnv).ptr sl.ty q v
+    constructor
+    · iintro ⟨Hl, Hp⟩
+      icases h.mp $$ Hp with ⟨Hp1, Hp2⟩
+      isplitl [Hl Hp1]; · iframe Hl Hp1
+      · iexact Hp2
+    · iintro ⟨⟨Hl, Hp1⟩, Hp2⟩
+      iframe Hl
+      iapply h.mpr; iframe Hp1 Hp2
+
+theorem var_split_half (sl : Slot) (v : LoadedVal) :
+    Var (GF := GF) sl v ⊣⊢
+      VarFrac sl (Qp.half 1) v ∗
+      PointsTo (sl.place G.prog.tagEnv).am (sl.place G.prog.tagEnv).eff
+        (sl.place G.prog.tagEnv).ptr sl.ty (Qp.half 1) v := by
+  have heq : Var (GF := GF) sl v ⊣⊢ VarFrac sl 1 v := by
+    unfold Var VarPts VarFrac
+    cases sl.ro <;> simp [WritableFrac, Writable]
+  exact heq.trans (varFrac_split_half sl 1 v)
+
 /-- Extract `PointsTo` (fraction 1) from `VarPts` regardless of `const`ness. -/
 theorem varPts_to_pt {sl : Slot} {v : LoadedVal} :
     VarPts (GF := GF) sl v ⊢
@@ -153,6 +202,33 @@ theorem wp_bindParams_cons_var (fid : FunId) (did : DeclId) (τ : CType) (v : Va
         slice_to_pt (GF := GF) (x := sl.place G.prog.tagEnv) hvta hrep
       iapply hsp $$ Hsl
 
+/-- Bind a function parameter directly into a bundled `Var` with a concrete `Slot`
+    (`⟨did, aid, τ, ro⟩`), eliminating `hd*`/`ht*`/`hro*` equality hypotheses. -/
+theorem wp_bindParams_cons_slot (fid : FunId) (did : DeclId) (τ : CType) (v : Val) (lv : LoadedVal)
+    (rest : List (DeclId × CType × Val)) (created : List (DeclId × AllocId))
+    (entry : BlockId) (ks : List Frame) (constParams : List DeclId)
+    (newBs : List MemByte) (ro : Bool)
+    (hlv : valAsLoaded? v = some lv)
+    (hsz : sizeof G.prog.tagEnv τ > 0)
+    (henc : encodeObj G.prog.tagEnv τ lv = some newBs)
+    (hlen_new : newBs.length = sizeof G.prog.tagEnv τ)
+    (hrep : C11.Represents G.prog.tagEnv τ newBs lv)
+    (hro : constParams.contains did = ro := by decide) :
+    ▷ (∀ (aid : AllocId),
+        Var (GF := GF) ⟨did, aid, τ, ro⟩ lv -∗
+        WP (ExecExpr.bindParams fid rest ((did, aid) :: created) entry ks constParams) @ s; E {{ Φ }}) -∗
+    WP (ExecExpr.bindParams fid ((did, τ, v) :: rest) created entry ks constParams) @ s; E {{ Φ }} := by
+  iintro Hcont
+  iapply wp_bindParams_cons_var fid did τ v lv rest created entry ks constParams newBs hlv hsz henc hlen_new hrep
+  iintro !> %sl %hsl Hv
+  obtain ⟨d', a', t', r'⟩ := sl
+  dsimp only at hsl ⊢
+  rcases hsl with ⟨rfl, rfl, hrr⟩
+  have hre : r' = ro := hrr.trans hro
+  clear hrr hro
+  subst r'
+  iapply Hcont $$ %a' Hv
+
 /-- Allocate a local declaration in `enterScope` directly into a bundled `VarRaw`
     (supports both mutable and `const` locals). -/
 theorem wp_enterScope_cons_raw (a : Activation) (sid : ScopeId) (did : DeclId) (τ : CType)
@@ -191,6 +267,29 @@ theorem wp_enterScope_cons_raw (a : Activation) (sid : ScopeId) (did : DeclId) (
   · isplitr; · ipureintro; exact hsz
     iframe Hi Hl
   · iframe Hi Hbs Hacc Heff
+
+/-- Allocate a local declaration in `enterScope` directly into a bundled `VarRaw`
+    with a concrete `Slot` (`⟨did, aid, τ, ro⟩`), eliminating `hd*`/`ht*`/`hro*` equalities. -/
+theorem wp_enterScope_cons_slot (a : Activation) (sid : ScopeId) (did : DeclId) (τ : CType)
+    (rest : List (DeclId × CType)) (created : List (DeclId × AllocId))
+    (dst : Target) (ks : List Frame) (ro : Bool)
+    (hsz : sizeof G.prog.tagEnv τ > 0)
+    (constDecls : List DeclId := [])
+    (hro : constDecls.contains did = ro := by decide) :
+    ▷ (∀ (aid : AllocId),
+        VarRaw (GF := GF) ⟨did, aid, τ, ro⟩ -∗
+        WP (ExecExpr.enterScope a sid rest ((did, aid) :: created) dst ks constDecls) @ s; E {{ Φ }}) -∗
+    WP (ExecExpr.enterScope a sid ((did, τ) :: rest) created dst ks constDecls) @ s; E {{ Φ }} := by
+  iintro Hcont
+  iapply wp_enterScope_cons_raw a sid did τ rest created dst ks hsz constDecls
+  iintro !> %sl %hsl Hr
+  obtain ⟨d', a', t', r'⟩ := sl
+  dsimp only at hsl ⊢
+  rcases hsl with ⟨rfl, rfl, hrr⟩
+  have hre : r' = ro := hrr.trans hro
+  clear hrr hro
+  subst r'
+  iapply Hcont $$ %a' Hr
 
 /-- Initialize a `VarRaw` slot via `wp_resume_initDecl` (works for both mutable and
     `const` locals!), returning the initialized `Var`. -/

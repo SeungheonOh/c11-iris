@@ -77,6 +77,8 @@ elab_rules : tactic
           evalTactic (← `(tactic|
             iapply C11.IrisLogic.wp_unseq C11.IrisLogic.boundIndep_readOnly (by simp [C11.hasActiveCall])))
       else if e.isAppOfArity ``C11.ExecExpr.expr 3 then
+        if ← tryTac (← `(tactic| c11_eval)) then
+          return ()
         evalTactic (← `(tactic| iapply C11.IrisLogic.wp_expr_ro))
         runRoEval
       else

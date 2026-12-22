@@ -72,6 +72,21 @@ theorem rep_int_bytes {te : TagEnv} {τi : IntType} {bs : List MemByte} {n : Int
   simp only [Represents, typeDepth, typeDepthAux, RepresentsAux] at h
   exact h.2.2.2
 
+/-- Exact byte representation for a represented pointer (`.null` may be encoded as 8 zero bytes). -/
+theorem rep_ptr_bytes {te : TagEnv} {qual : Qualifiers} {pt : CType} {bs : List MemByte} {tgt : PtrVal}
+    (h : Represents te (.ptr qual pt) bs (.specified (.ptr tgt))) :
+    bs = encodePtr tgt ∨ (tgt = .null ∧ bs = List.replicate 8 (.byte 0)) := by
+  simp only [Represents, typeDepth, typeDepthAux, RepresentsAux] at h
+  exact h.2
+
+/-- Exact byte equality for a represented non-null pointer. -/
+theorem rep_ptr_bytes_ne_null {te : TagEnv} {qual : Qualifiers} {pt : CType} {bs : List MemByte} {tgt : PtrVal}
+    (h : Represents te (.ptr qual pt) bs (.specified (.ptr tgt))) (hne : tgt ≠ .null) :
+    bs = encodePtr tgt := by
+  rcases rep_ptr_bytes h with heq | ⟨ht, _⟩
+  · exact heq
+  · exact False.elim (hne ht)
+
 /-- Extract `inRange τi n = true` from a `Represents` proof for an integer. -/
 theorem represents_int_inRange {te : TagEnv} {τi : IntType} {bs : List MemByte} {n : Int}
     (h : Represents te (.int τi) bs (.specified (.int τi n))) : inRange τi n = true := by
@@ -199,6 +214,72 @@ theorem wpt_to_pt {am : AllocMeta} {Eeff : EffTypeState} {p : PtrVal} {τ : CTyp
     {q : Qp} {v : LoadedVal} :
     WritablePointsTo (GF := GF) am Eeff p τ q v ⊢ PointsTo am Eeff p τ q v := by
   unfold WritablePointsTo; iintro ⟨_, Hp⟩; iexact Hp
+
+/-- Half-share bi-entailment for `Slice`. -/
+theorem slice_split_half (aid : AllocId) (off : Nat) (q : Qp) (am : AllocMeta)
+    (Eeff : EffTypeState) (bs : List MemByte) :
+    Slice (GF := GF) aid off q am Eeff bs ⊣⊢
+      Slice aid off (Qp.half q) am Eeff bs ∗ Slice aid off (Qp.half q) am Eeff bs := by
+  have h := Slice_split_merge (GF := GF) aid off am Eeff bs (Qp.half q) (Qp.half q)
+  rwa [Qp.half_add_half q] at h
+
+/-- Half-share bi-entailment for `PointsTo`. -/
+theorem pt_split_half (am : AllocMeta) (Eeff : EffTypeState) (p : PtrVal) (τ : CType)
+    (q : Qp) (v : LoadedVal) :
+    PointsTo (GF := GF) am Eeff p τ q v ⊣⊢
+      PointsTo am Eeff p τ (Qp.half q) v ∗ PointsTo am Eeff p τ (Qp.half q) v := by
+  have h := PointsTo_split_merge (GF := GF) am Eeff p τ v (Qp.half q) (Qp.half q)
+  rwa [Qp.half_add_half q] at h
+
+/-- Half-share bi-entailment for `WritablePointsTo` (keeps writability on the left half). -/
+theorem wpt_split_half (am : AllocMeta) (Eeff : EffTypeState) (p : PtrVal) (τ : CType)
+    (q : Qp) (v : LoadedVal) :
+    WritablePointsTo (GF := GF) am Eeff p τ q v ⊣⊢
+      WritablePointsTo am Eeff p τ (Qp.half q) v ∗ PointsTo am Eeff p τ (Qp.half q) v := by
+  unfold WritablePointsTo
+  have h := pt_split_half (GF := GF) am Eeff p τ q v
+  constructor
+  · iintro ⟨%hro, Hp⟩
+    icases h.mp $$ Hp with ⟨Hp1, Hp2⟩
+    isplitl [Hp1]
+    · isplitr; · ipureintro; exact hro
+      iexact Hp1
+    · iexact Hp2
+  · iintro ⟨⟨%hro, Hp1⟩, Hp2⟩
+    isplitr; · ipureintro; exact hro
+    iapply h.mpr; iframe Hp1 Hp2
+
+/-- Fractional remainder of a `Writable` cell (retains `StoreOK` and `am.readOnly = false`
+    while loaning out read-only `PointsTo` shares during compositional evaluation). -/
+def WritableFrac (x : Place) (τ : CType) (q : Qp) (v : LoadedVal) : IProp GF := iprop(
+  ⌜StoreOK G.prog.tagEnv G.cfg.strictAliasing x τ⌝ ∗
+  WritablePointsTo x.am x.eff x.ptr τ q v)
+
+theorem writable_eq_writableFrac (x : Place) (τ : CType) (v : LoadedVal) :
+    Writable (GF := GF) x τ v ⊣⊢ WritableFrac x τ 1 v := .rfl
+
+/-- Half-share bi-entailment for `WritableFrac`. -/
+theorem writableFrac_split_half (x : Place) (τ : CType) (q : Qp) (v : LoadedVal) :
+    WritableFrac (GF := GF) x τ q v ⊣⊢
+      WritableFrac x τ (Qp.half q) v ∗ PointsTo x.am x.eff x.ptr τ (Qp.half q) v := by
+  unfold WritableFrac
+  have h := wpt_split_half (GF := GF) x.am x.eff x.ptr τ q v
+  constructor
+  · iintro ⟨%hok, Hw⟩
+    icases h.mp $$ Hw with ⟨Hw1, Hp2⟩
+    isplitl [Hw1]
+    · isplitr; · ipureintro; exact hok
+      iexact Hw1
+    · iexact Hp2
+  · iintro ⟨⟨%hok, Hw1⟩, Hp2⟩
+    isplitr; · ipureintro; exact hok
+    iapply h.mpr; iframe Hw1 Hp2
+
+/-- Half-share bi-entailment for `Writable`. -/
+theorem writable_split_half (x : Place) (τ : CType) (v : LoadedVal) :
+    Writable (GF := GF) x τ v ⊣⊢
+      WritableFrac x τ (Qp.half 1) v ∗ PointsTo x.am x.eff x.ptr τ (Qp.half 1) v :=
+  writableFrac_split_half x τ 1 v
 
 /-- Temporarily split a `Writable` cell into two half-share `PointsTo` facts for
     shared reads, returning a wand that restores `Writable`. -/
@@ -406,6 +487,95 @@ theorem wp_free_obj (a : Activation) (p : PtrVal) (τ : CType) (ks : List Frame)
   unfold Freeable HeapObj
   iintro ⟨%aid, %am, %⟨hp, hsz_pos, hsz_le, _, _, _, _⟩, Hm, #Hinfo, %Eeff, Hfb⟩ Hcont
   iapply wp_free a p τ aid am Eeff ks (by omega) hsz_pos hp $$ Hm Hfb Hcont
+
+/-- Lift a deterministic `.empty`-effect step that depends on a live allocation into
+    monitored `WPΔ` using any fractional `PointsTo` for that allocation. -/
+theorem wpΔ_step_det_pt {δ : Bound} {e e' : ExecExpr} {am : AllocMeta} {Eeff : EffTypeState}
+    {p : PtrVal} {aid : AllocId} {dom : C11.SubobjDomain} {idx : Nat}
+    {τ : CType} {q : Qp} {lv : LoadedVal}
+    (hp : p = .obj aid dom idx)
+    (hnone : execToVal e = none) (hnf : ∀ r, e ≠ .fault r)
+    (hstep : ∀ σ, σ.prog = G.prog → σ.cfg = G.cfg → requireLive σ.mem aid = .ok am →
+      stepsTagged e σ = [(.empty, e', σ)]) :
+    PointsTo (GF := GF) am Eeff p τ q lv -∗
+    ▷ (PointsTo am Eeff p τ q lv -∗ WPΔ (GF := GF) δ E e' Φ) -∗
+    WPΔ (GF := GF) δ E e Φ := by
+  unfold PointsTo
+  iintro ⟨%aid', %off, %bs, %⟨hvta, hlen, hrep⟩, Hs⟩ Hcont
+  subst hp
+  have ha_eq : aid' = aid := hvta.1.symm
+  subst aid'
+  have hne : bs.length > 0 := by
+    obtain ⟨_, _, _, _, hsz, _⟩ := hvta
+    omega
+  iapply wpΔ_step_det_slice hne hnone hnf hstep $$ Hs
+  iintro !> Hs'
+  iapply Hcont
+  iexists aid, off, bs
+  isplitr; · ipureintro; exact ⟨hvta, hlen, hrep⟩
+  iexact Hs'
+
+/-- Whole-object `.planned` / `.untyped` → `.established` store adapter for `Slice`. -/
+theorem tac_c11_store_establish_slice_int {Δ Δ' Δ'' : IProp GF}
+    (a : Activation) (aid : AllocId) (am : AllocMeta) (Eold : EffTypeState)
+    (p : PtrVal) (τi : IntType) (oldBs : List MemByte) (n : Int) (ks : List Frame)
+    (hro : am.readOnly = false)
+    (holdLen : oldBs.length = am.size)
+    (hsz_eq : sizeof G.prog.tagEnv (.int τi) = am.size)
+    (hsz_pos : am.size > 0)
+    (halign : max 1 (alignof G.prog.tagEnv (.int τi)) ≤ am.align)
+    (hnotChar : isCharacterType (.int τi) = false)
+    (hp_eq : p = .obj aid (.single (.int τi) []) 0 ∨ p = .obj aid (.raw am.size) 0)
+    (hEold : Eold = .planned (.int τi) ∨ Eold = .untyped)
+    (hin : inRange τi n = true)
+    (hsplit : Δ ⊣⊢ Δ' ∗ Slice (GF := GF) aid 0 1 am Eold oldBs)
+    (hlater : Δ' ⊢ ▷ Δ'')
+    (hcont : Δ'' ∗ Slice (GF := GF) aid 0 1 am (.established (.int τi)) (encodeInt τi n) ⊢
+      WP (finish (.loaded (.specified (.int τi n))) ks) @ s; E {{ Φ }}) :
+    Δ ⊢ WP (ExecExpr.resume (.expr a (.storeJoin (.int τi) .empty))
+          (.tuple [.ofPtr p, .loaded (.specified (.int τi n))]) ks) @ s; E {{ Φ }} := by
+  have henc : encodeObj G.prog.tagEnv (.int τi) (.specified (.int τi n)) = some (encodeInt τi n) :=
+    C11.encodeObj_int G.prog.tagEnv τi n hin
+  have hlen_new : (encodeInt τi n).length = am.size := by
+    rw [C11.encodeInt_length]; exact hsz_eq
+  iintro HΔ
+  icases hsplit.mp $$ HΔ with ⟨HΔ', Hsl⟩
+  icases hlater $$ HΔ' with HΔ''
+  iapply wp_store_establish a aid am Eold p (.int τi) oldBs (encodeInt τi n)
+    (.specified (.int τi n)) ks hro holdLen hsz_eq hsz_pos halign hnotChar hp_eq hEold henc hlen_new $$ Hsl
+  iintro !> Hsl'
+  iapply hcont
+  iframe HΔ'' Hsl'
+
+theorem tac_c11_store_establish_slice_ptr {Δ Δ' Δ'' : IProp GF}
+    (a : Activation) (aid : AllocId) (am : AllocMeta) (Eold : EffTypeState)
+    (p tgt : PtrVal) (qual : Qualifiers) (pt : CType) (oldBs : List MemByte) (ks : List Frame)
+    (hro : am.readOnly = false)
+    (holdLen : oldBs.length = am.size)
+    (hsz_eq : sizeof G.prog.tagEnv (.ptr qual pt) = am.size)
+    (hsz_pos : am.size > 0)
+    (halign : max 1 (alignof G.prog.tagEnv (.ptr qual pt)) ≤ am.align)
+    (hnotChar : isCharacterType (.ptr qual pt) = false)
+    (hp_eq : p = .obj aid (.single (.ptr qual pt) []) 0 ∨ p = .obj aid (.raw am.size) 0)
+    (hEold : Eold = .planned (.ptr qual pt) ∨ Eold = .untyped)
+    (hsplit : Δ ⊣⊢ Δ' ∗ Slice (GF := GF) aid 0 1 am Eold oldBs)
+    (hlater : Δ' ⊢ ▷ Δ'')
+    (hcont : Δ'' ∗ Slice (GF := GF) aid 0 1 am (.established (.ptr qual pt)) (encodePtr tgt) ⊢
+      WP (finish (.loaded (.specified (.ptr tgt))) ks) @ s; E {{ Φ }}) :
+    Δ ⊢ WP (ExecExpr.resume (.expr a (.storeJoin (.ptr qual pt) .empty))
+          (.tuple [.ofPtr p, .loaded (.specified (.ptr tgt))]) ks) @ s; E {{ Φ }} := by
+  have henc : encodeObj G.prog.tagEnv (.ptr qual pt) (.specified (.ptr tgt)) = some (encodePtr tgt) :=
+    C11.encodeObj_ptr G.prog.tagEnv qual pt tgt
+  have hlen_new : (encodePtr tgt).length = am.size := by
+    rw [C11.encodePtr_length]; exact hsz_eq
+  iintro HΔ
+  icases hsplit.mp $$ HΔ with ⟨HΔ', Hsl⟩
+  icases hlater $$ HΔ' with HΔ''
+  iapply wp_store_establish a aid am Eold p (.ptr qual pt) oldBs (encodePtr tgt)
+    (.specified (.ptr tgt)) ks hro holdLen hsz_eq hsz_pos halign hnotChar hp_eq hEold henc hlen_new $$ Hsl
+  iintro !> Hsl'
+  iapply hcont
+  iframe HΔ'' Hsl'
 
 end Resources
 

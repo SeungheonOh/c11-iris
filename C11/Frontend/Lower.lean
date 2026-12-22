@@ -128,9 +128,36 @@ def checkTags (tds : List RawTagDef) : Except Diagnostic TagEnv :=
 def isKnownDecl (decls : List DeclId) (d : DeclId) : Bool :=
   decls.contains d
 
+def lowerConstVal : RawExpr → Except Diagnostic LoadedVal
+  | .span _ e => lowerConstVal e
+  | .intLit τi n =>
+    if inRange τi n then .ok (.specified (.int τi n))
+    else .error (.mkErr "E_INT_RANGE" s!"integer literal {n} out of range for {repr τi}")
+  | .nullLit _ => .ok (.specified (.ptr .null))
+  | .constStruct fields => do
+    let fvs ← lowerConstValList fields
+    .ok (.specified (.struct fvs))
+  | .constArray elems => do
+    let evs ← lowerConstValList elems
+    .ok (.specified (.array evs))
+  | _ => .error (.mkErr "E_CONST_INIT" "expected constant initializer value")
+where
+  lowerConstValList : List RawExpr → Except Diagnostic (List LoadedVal)
+    | [] => .ok []
+    | e :: rest => do
+      let v ← lowerConstVal e
+      let vs ← lowerConstValList rest
+      .ok (v :: vs)
+
 def lowerExpr (te : TagEnv) (globalNames funNames : List String) (visible : List DeclId) :
     RawExpr → Except Diagnostic Term
   | .span _ e => lowerExpr te globalNames funNames visible e
+  | .constStruct fields => do
+    let lv ← lowerConstVal (.constStruct fields)
+    .ok (.val (.loaded lv))
+  | .constArray elems => do
+    let lv ← lowerConstVal (.constArray elems)
+    .ok (.val (.loaded lv))
   | .intLit τi n =>
     if inRange τi n then .ok (.val (.ofInt τi n))
     else .error (.mkErr "E_INT_RANGE" s!"integer literal {n} out of range for {repr τi}")

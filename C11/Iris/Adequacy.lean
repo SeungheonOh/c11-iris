@@ -25,7 +25,7 @@ open C11 (TagEnv CType StorageDuration AllocId ByteLoc sizeof alignof tInt)
 -- Global Initialization Helper
 -- =========================================================================
 
-private theorem allocDeclared_ok_inv {te : TagEnv} {m m' : MemState} {aid : AllocId}
+theorem allocDeclared_ok_inv {te : TagEnv} {m m' : MemState} {aid : AllocId}
     {dur : StorageDuration} {τ : CType} {initBs : List MemByte} {ro : Bool}
     (h : allocDeclared te m aid dur τ initBs ro = .ok m') :
     m.info.get? aid = none ∧

@@ -139,6 +139,7 @@ theorem wpΔ_convNull_ro {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF
   dsimp only [Val.ofPtr]
   iexact HΦ
 
+
 theorem lower_sceneMemSafety_eq : lower sceneMemSafetyProg_tu = .ok sceneMemSafetyProg :=
   sceneMemSafetyProg_lower
 
@@ -485,6 +486,15 @@ theorem node_valid_effWrite (hprog : G.prog = sceneMemSafetyProg)
     unfold C11.checkEffectiveWrite
     rw [he, hnc]
     cases G.cfg.strictAliasing <;> simp [C11.accessPathOf, heffS]
+
+theorem node_storeOK (hprog : G.prog = sceneMemSafetyProg)
+    {aid : AllocId} {rootTy : CType} {basePath : ObjPath} {Eeff : EffTypeState} {am : AllocMeta}
+    (hv : NodeOriginValid rootTy basePath Eeff am)
+    (ord : Nat) (hord : ord < 9) (off : Nat) (ty : CType)
+    (hrp : C11.resolvePath sceneTagEnv tNode [.field ord] = some (off, ty)) :
+    C11.IrisLogic.StoreOK G.prog.tagEnv G.cfg.strictAliasing ⟨nodeFldPtr aid rootTy basePath ord, am, Eeff⟩ ty :=
+  ⟨node_valid_notConst hprog hv ord hord,
+   node_valid_effWrite hprog hv ord hord off ty hrp⟩
 
 theorem evalTermBinOp_eq_int (a b : Int) (ha : C11.inRange tInt a = true)
     (hb : C11.inRange tInt b = true) :
@@ -896,6 +906,7 @@ theorem nodePtr_cmp_null (hprog : G.prog = sceneMemSafetyProg)
   rcases hv with ⟨rfl, rfl, _, _, _, _, _, _⟩ | ⟨rfl, rfl, _, _, _, _, _, _⟩ <;>
   simp [C11.ptrCmp, nodePtr, hreq, hdomN, hdomS, bind, Except.bind]
 
+
 end FieldHelpers
 
 -- =========================================================================
@@ -961,66 +972,6 @@ private theorem eval_scene_root_fld_ro (hprog : G.prog = sceneMemSafetyProg)
     rw [this]
     iapply HΦ $$ HS' HsW''
 
-/-- Generic read-only evaluator for `n->fld` given an abstract `ROEval` for `n` and witness slice. -/
-private theorem eval_local_node_fld_ro_q (hprog : G.prog = sceneMemSafetyProg)
-    {a : Activation} {did : C11.DeclId} {RP : IProp GF} {qW : Qp}
-    {aid : AllocId} {rootTy : CType} {basePath : ObjPath} {Eeff : EffTypeState} {am : AllocMeta}
-    (hv : NodeOriginValid rootTy basePath Eeff am)
-    (ord : Nat) (hord : ord < 9) (offW : Nat) (bsW : List MemByte) (hne : bsW.length > 0)
-    (hloadP : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a (tLdN did)
-      (.ofPtr (nodePtr aid rootTy basePath)) RP) :
-    RP -∗
-    Slice (GF := GF) aid offW qW am Eeff bsW -∗
-    (RP -∗
-     Slice aid offW qW am Eeff bsW -∗
-     Φ (.ofPtr (nodeFldPtr aid rootTy basePath ord))) -∗
-    C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly ⊤
-      (.expr a (tNf (tLdN did) (nodeFldName ord)) []) Φ := by
-  iintro HP HsW HΦ
-  dsimp only [tNf]
-  iapply wpΔ_memberShift_ro_sep a (tLdN did) "Node" (nodeFldName ord)
-    (nodePtr aid rootTy basePath) (nodeFldPtr aid rootTy basePath ord)
-    aid offW qW am Eeff bsW _ hne (node_valid_memberShift hprog hv ord hord)
-    $$ HP HsW [] HΦ
-  iintro HP'
-  iapply hloadP $$ HP'
-
-/-- Generic single-step wrapper: load a `struct Node*` field from `n->fld` (read-only),
-    using an abstract `ROEval` for `n` and a disjoint witness slice `HsW` from `n`. -/
-private theorem load_node_fld_ptr_ro (hprog : G.prog = sceneMemSafetyProg)
-    {a : Activation} {did : C11.DeclId} {RP : IProp GF}
-    {aid : AllocId} {rootTy : CType} {basePath : ObjPath} {Eeff : EffTypeState} {am : AllocMeta}
-    (hv : NodeOriginValid rootTy basePath Eeff am)
-    (ord : Nat) (hord : ord < 9) (tgt : PtrVal)
-    (offW : Nat) (bsW : List MemByte) (hne : bsW.length > 0)
-    (hloadP : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a (tLdN did)
-      (.ofPtr (nodePtr aid rootTy basePath)) RP) :
-    RP -∗
-    Slice (GF := GF) aid offW 1 am Eeff bsW -∗
-    PointsTo (GF := GF) am Eeff (nodeFldPtr aid rootTy basePath ord) pNode 1 (.specified (.ptr tgt)) -∗
-    (RP -∗
-     Slice aid offW 1 am Eeff bsW -∗
-     PointsTo am Eeff (nodeFldPtr aid rootTy basePath ord) pNode 1 (.specified (.ptr tgt)) -∗
-     Φ (.ofPtr tgt)) -∗
-    C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly ⊤
-      (.expr a (.load pNode (tNf (tLdN did) (nodeFldName ord))) []) Φ := by
-  iintro HP HsW Hp HΦ
-  iapply C11.IrisLogic.wpΔ_step_det_pure rfl (by intro r h; cases h) (fun _ _ _ => rfl)
-  iintro !>
-  have hb := C11.IrisLogic.wpΔ_bind_frame (GF := GF) (E := ⊤) (Φ := Φ) (δ := C11.Bound.readOnly)
-    (.expr a (.load pNode)) (.expr a (tNf (tLdN did) (nodeFldName ord)) [])
-  dsimp only [plug, List.nil_append] at hb
-  iapply hb
-  iapply eval_local_node_fld_ro_q hprog hv ord hord offW bsW hne hloadP
-    $$ HP HsW [Hp HΦ]
-  iintro HP' HsW'
-  iapply C11.IrisLogic.wpΔ_load_ptr a am Eeff _ tgt qNone tNode 1 [] $$ Hp
-  iintro !> Hp'
-  dsimp only [finish]
-  iapply C11.IrisLogic.wpΔ_val
-  dsimp only [Val.ofPtr]
-  iapply HΦ $$ HP' HsW' Hp'
-
 /-- Generic single-step wrapper: load a `struct Node*` field from `(&s->root)->fld` (read-only),
     using an abstract `ROEval` for `s` and a disjoint witness slice `HsW` from `s`. -/
 private theorem load_scene_root_fld_ptr_ro (hprog : G.prog = sceneMemSafetyProg)
@@ -1056,89 +1007,6 @@ private theorem load_scene_root_fld_ptr_ro (hprog : G.prog = sceneMemSafetyProg)
   iapply C11.IrisLogic.wpΔ_val
   dsimp only [Val.ofPtr]
   iapply HΦ $$ HS' HsW' Hp'
-
-/-- Generic single-step wrapper: store a `struct Node*` into `n->fld` using an abstract `ROEval`
-    for `n`, a disjoint witness slice `HsW` from `n`, and a read-only RHS evaluator. -/
-private theorem store_local_node_ptr (hprog : G.prog = sceneMemSafetyProg)
-    {a : Activation} {did : C11.DeclId} {RP : IProp GF} {ks : List Frame}
-    {aid : AllocId} {rootTy : CType} {basePath : ObjPath} {Eeff : EffTypeState} {am : AllocMeta}
-    (hv : NodeOriginValid rootTy basePath Eeff am)
-    (ord off : Nat) (oldTgt newTgt : PtrVal) (hord : ord < 9)
-    (hrp : C11.resolvePath sceneTagEnv tNode [.field ord] = some (off, pNode))
-    (offW : Nat) (bsW : List MemByte) (hne : bsW.length > 0)
-    (ev : Term) (R2 : IProp GF)
-    (hloadP : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a (tLdN did)
-      (.ofPtr (nodePtr aid rootTy basePath)) RP) :
-    RP -∗
-    Slice (GF := GF) aid offW 1 am Eeff bsW -∗
-    R2 -∗
-    WritablePointsTo (GF := GF) am Eeff (nodeFldPtr aid rootTy basePath ord) pNode 1 (.specified (.ptr oldTgt)) -∗
-    (R2 -∗ C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly ⊤ (.expr a ev [])
-      (fun v => iprop(⌜v = .ofPtr newTgt⌝ ∗ R2))) -∗
-    (RP -∗
-     Slice aid offW 1 am Eeff bsW -∗
-     R2 -∗
-     WritablePointsTo am Eeff (nodeFldPtr aid rootTy basePath ord) pNode 1 (.specified (.ptr newTgt)) -∗
-     WP (finish (.ofPtr newTgt) ks) @ Stuckness.NotStuck; ⊤ {{ Φ }}) -∗
-    WP (ExecExpr.expr a (.store pNode (tNf (tLdN did) (nodeFldName ord)) ev) ks)
-      @ Stuckness.NotStuck; ⊤ {{ Φ }} := by
-  iintro HP HsW HR2 Hw hev Hcont
-  iapply wp_node_store_ptr hprog a ks hv ord off oldTgt newTgt hord hrp
-    (tNf (tLdN did) (nodeFldName ord)) ev
-    iprop(RP ∗ Slice aid offW 1 am Eeff bsW) R2
-    $$ [HP HsW] HR2 Hw [] [hev] [Hcont]
-  · iframe HP HsW
-  · iintro ⟨HP', HsW'⟩
-    iapply eval_local_node_fld_ro_q hprog hv ord hord offW bsW hne hloadP
-      $$ HP' HsW' []
-    iintro HP'' HsW''
-    isplitr; · ipureintro; rfl
-    · iframe HP'' HsW''
-  · iexact hev
-  · iintro ⟨HP', HsW'⟩ HR2' Hw'
-    iapply Hcont $$ HP' HsW' HR2' Hw'
-
-/-- Generic single-step wrapper: store an `int` into `n->fld` using an abstract `ROEval`
-    for `n`, a disjoint witness slice `HsW` from `n`, and a read-only RHS evaluator. -/
-private theorem store_local_node_int (hprog : G.prog = sceneMemSafetyProg)
-    {a : Activation} {did : C11.DeclId} {RP : IProp GF} {ks : List Frame}
-    {aid : AllocId} {rootTy : CType} {basePath : ObjPath} {Eeff : EffTypeState} {am : AllocMeta}
-    (hv : NodeOriginValid rootTy basePath Eeff am)
-    (ord off : Nat) (oldV newV : Int) (hord : ord < 9)
-    (hrp : C11.resolvePath sceneTagEnv tNode [.field ord] = some (off, .int tInt))
-    (hold : C11.inRange tInt oldV = true) (hnew : C11.inRange tInt newV = true)
-    (offW : Nat) (bsW : List MemByte) (hne : bsW.length > 0)
-    (ev : Term) (R2 : IProp GF)
-    (hloadP : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a (tLdN did)
-      (.ofPtr (nodePtr aid rootTy basePath)) RP) :
-    RP -∗
-    Slice (GF := GF) aid offW 1 am Eeff bsW -∗
-    R2 -∗
-    Slice (GF := GF) aid off 1 am Eeff (encodeInt tInt oldV) -∗
-    (R2 -∗ C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly ⊤ (.expr a ev [])
-      (fun v => iprop(⌜v = .ofInt tInt newV⌝ ∗ R2))) -∗
-    (RP -∗
-     Slice aid offW 1 am Eeff bsW -∗
-     R2 -∗
-     Slice aid off 1 am Eeff (encodeInt tInt newV) -∗
-     WP (finish (.ofInt tInt newV) ks) @ Stuckness.NotStuck; ⊤ {{ Φ }}) -∗
-    WP (ExecExpr.expr a (.store (.int tInt) (tNf (tLdN did) (nodeFldName ord)) ev) ks)
-      @ Stuckness.NotStuck; ⊤ {{ Φ }} := by
-  iintro HP HsW HR2 Hs hev Hcont
-  iapply wp_node_store_int hprog a ks hv ord off oldV newV hord hrp hold hnew
-    (tNf (tLdN did) (nodeFldName ord)) ev
-    iprop(RP ∗ Slice aid offW 1 am Eeff bsW) R2
-    $$ [HP HsW] HR2 Hs [] [hev] [Hcont]
-  · iframe HP HsW
-  · iintro ⟨HP', HsW'⟩
-    iapply eval_local_node_fld_ro_q hprog hv ord hord offW bsW hne hloadP
-      $$ HP' HsW' []
-    iintro HP'' HsW''
-    isplitr; · ipureintro; rfl
-    · iframe HP'' HsW''
-  · iexact hev
-  · iintro ⟨HP', HsW'⟩ HR2' Hs'
-    iapply Hcont $$ HP' HsW' HR2' Hs'
 
 /-- Unpack `WritablePointsTo` into writability and `PointsTo`. -/
 private theorem wpt_split {am : AllocMeta} {Eeff : EffTypeState}
@@ -1191,159 +1059,30 @@ theorem node_ref_spec (hprog : G.prog = sceneMemSafetyProg)
       WP (ExecExpr.bindParams 2 [(4, pNode, .ofPtr (nodePtr aid rootTy basePath))] [] 1 [] [])
         @ Stuckness.NotStuck; ⊤ {{ Φ }} := by
   intro Φ
-  have hszP8 : C11.sizeof G.prog.tagEnv pNode = 8 := by rw [hprog]; exact pNode_sizeof
-  have hencP : C11.encodeObj G.prog.tagEnv pNode (.specified (.ptr (nodePtr aid rootTy basePath))) =
-      some (C11.encodePtr (nodePtr aid rootTy basePath)) := encodeObj_ptr_ok G.prog.tagEnv tNode _
-  have hlenP : (C11.encodePtr (nodePtr aid rootTy basePath)).length = 8 := C11.encodePtr_length _
-  have hrepP : C11.Represents G.prog.tagEnv pNode (C11.encodePtr (nodePtr aid rootTy basePath))
-      (.specified (.ptr (nodePtr aid rootTy basePath))) :=
-    Examples.Common.represents_ptr_ok G.prog.tagEnv tNode _ hszP8
   unfold NodeFields
   iintro ⟨%⟨hv, hid, hrefs, hst, hact⟩, H0, H1, H2, H3, H4, H5, H6, H7, H8⟩ HΦ
-  iapply C11.IrisLogic.wp_bindParams_cons_var 2 4 pNode (.ofPtr (nodePtr aid rootTy basePath))
-    (.specified (.ptr (nodePtr aid rootTy basePath))) [] [] 1 [] []
-    (C11.encodePtr _) rfl (by omega) hencP (by omega) hrepP
-  iintro !> %slP %⟨hdP, htP, _hroP⟩ HvarP
-  iapply wp_bindParams_nil_any 2 [(4, slP.aid)] 1 [] []
-  iintro !>
-  let a0 : Activation := ⟨some 2, [], [(4, slP.aid)]⟩
-  have hfn0 : a0.fn.bind (C11.lookupFunById G.prog) = some nodeRefFun := by rw [hprog]; rfl
-  iapply wp_transfer_enter a0 1 4 nodeRefFun nodeRefFun.blocks[1] nodeRefFun.scopes[0] [] hfn0 rfl rfl rfl rfl
-  iintro !>
-  simp only [nodeRefFun, sceneMemSafetyProg_fn_node_ref, List.getElem_cons_zero]
-  c11_cfg
-  let a1 : Activation := ⟨some 2, [⟨4, []⟩], [(4, slP.aid)]⟩
+  c11_enter_fn [HvarP]
+  rename_i aid_4
+  let a1 : Activation := ⟨some 2, [⟨4, []⟩], [(4, aid_4)]⟩
   have hfn1 : a1.fn.bind (C11.lookupFunById G.prog) = some nodeRefFun := by rw [hprog]; rfl
+  have _hms1 := node_valid_memberShift hprog (aid := aid) hv 1 (by decide)
+  rw [show nodeFldName 1 = "references" from rfl] at _hms1
+  have _hvta1 := node_valid_vta hprog (aid := aid) hv 1 (by decide) 4 (.int tInt) (by decide)
+  have _hok1 := node_storeOK hprog (aid := aid) hv 1 (by decide) 4 (.int tInt) (by decide)
+  dsimp only [nodePtr, nodeFldPtr] at _hms1 _hvta1 _hok1
+  have _hro := hv.ro_false
   simp only [qNone_eq]
-  have hloadP1Pt : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1 (tLdN 4)
-      (.ofPtr (nodePtr aid rootTy basePath))
-      (PointsTo (slP.place G.prog.tagEnv).am (.declared pNode)
-        (C11.initialDeclaredPtr slP.aid pNode) pNode (Qp.half 1)
-        (.specified (.ptr (nodePtr aid rootTy basePath)))) := by
-    have h := C11.IrisLogic.roEval_load_local_pt_ptr (GF := GF) (E := ⊤) a1 slP qNone tNode (Qp.half 1)
-      (nodePtr aid rootTy basePath) nodeRefFun htP hfn1 (by rw [hdP]; rfl) (by rw [hdP]; rfl)
-    simpa only [hdP, htP] using h
-  -- Split `HvarP` and witness `H0` in half so LHS and RHS run independently under `Bound.readOnly`.
-  have hshP := C11.IrisLogic.var_share_half (GF := GF) slP (.specified (.ptr (nodePtr aid rootTy basePath)))
-  simp only [htP] at hshP
-  icases hshP $$ HvarP with ⟨HpP1, HpP2, HcloseP⟩
-  have h0split := (C11.IrisLogic.Slice_split_merge (GF := GF) aid 0 am Eeff (encodeInt tInt id) (Qp.half 1) (Qp.half 1)).mp
-  rw [Qp.half_add_half 1] at h0split
-  icases h0split $$ H0 with ⟨H01, H02⟩
-  have hne0 : (encodeInt tInt id).length > 0 := by rw [encodeInt_length]; decide
-  iapply C11.IrisLogic.wp_term_store
-  iintro !>
-  have hbind := wp_bind_list (s := Stuckness.NotStuck) (E := ⊤) (Φ := Φ) [.stmt a1 (.next 0)]
-    (.unseq (.expr a1 (tNf (tLdN 4) "references") [])
-      (.expr a1 (.binOp .add tInt (.load (.int tInt) (tNf (tLdN 4) "references")) (tIntV 1)) [])
-      .empty .empty [] .empty .empty (some (a1, .int tInt)))
-  rw [plugList_unseq] at hbind
-  iapply hbind
-  have hsp := C11.IrisLogic.wp_unseq_store (GF := GF) (E := ⊤)
-    (δ1 := C11.Bound.readOnly) (δ2 := C11.Bound.readOnly)
-    (e1 := .expr a1 (tNf (tLdN 4) "references") [])
-    (e2 := .expr a1 (.binOp .add tInt (.load (.int tInt) (tNf (tLdN 4) "references")) (tIntV 1)) [])
-    (a := a1) (τ := .int tInt)
-    (Φ1 := fun v => iprop(⌜v = .ofPtr (nodeFldPtr aid rootTy basePath 1)⌝ ∗
-      PointsTo (slP.place G.prog.tagEnv).am (.declared pNode) (C11.initialDeclaredPtr slP.aid pNode) pNode (Qp.half 1) (.specified (.ptr (nodePtr aid rootTy basePath))) ∗
-      Slice aid 0 (Qp.half 1) am Eeff (encodeInt tInt id)))
-    (Φ2 := fun v => iprop(⌜v = .ofInt tInt (refs + 1)⌝ ∗
-      PointsTo (slP.place G.prog.tagEnv).am (.declared pNode) (C11.initialDeclaredPtr slP.aid pNode) pNode (Qp.half 1) (.specified (.ptr (nodePtr aid rootTy basePath))) ∗
-      Slice aid 0 (Qp.half 1) am Eeff (encodeInt tInt id) ∗
-      Slice aid 4 1 am Eeff (encodeInt tInt refs)))
-    (Ψ := fun v => iprop(WP (finish v [.stmt a1 (.next 0)]) @ Stuckness.NotStuck; ⊤ {{ Φ }}))
-    boundIndep_readOnly (by simp [C11.hasActiveCall])
-  iapply hsp $$ [HpP1 H01] [HpP2 H02 H1] [HΦ H2 H3 H4 H5 H6 H7 H8 HcloseP]
-  · rw [show "references" = nodeFldName 1 from rfl]
-    iapply eval_local_node_fld_ro_q hprog (did := 4) hv 1 (by decide) 0 (encodeInt tInt id) hne0 hloadP1Pt
-      $$ HpP1 H01 []
-    iintro HpP1' H01'; isplitr; · ipureintro; rfl
-    · iframe HpP1' H01'
-  · iapply wpΔ_binOp_ro a1 .add tInt _ _ (.ofInt tInt refs) (.ofInt tInt 1) (.ofInt tInt (refs + 1))
-      iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pNode) (C11.initialDeclaredPtr slP.aid pNode) pNode (Qp.half 1) (.specified (.ptr (nodePtr aid rootTy basePath))) ∗
-            Slice aid 0 (Qp.half 1) am Eeff (encodeInt tInt id) ∗
-            Slice aid 4 1 am Eeff (encodeInt tInt refs))
-      iprop(True)
-      (evalTermBinOp_add_int refs 1 hrefs (by decide) hrefs1)
-      $$ [HpP2 H02 H1] [] []
-    · iframe HpP2 H02 H1
-    · itrivial
-    · iintro ⟨HpP2', H02', H1'⟩
-      iapply C11.IrisLogic.wpΔ_step_det_pure rfl (by intro r h; cases h) (fun _ _ _ => rfl)
-      iintro !>
-      have hb := C11.IrisLogic.wpΔ_bind_frame (GF := GF) (E := ⊤) (δ := C11.Bound.readOnly)
-        (Φ := fun v => iprop(⌜v = .ofInt tInt refs⌝ ∗
-          PointsTo (slP.place G.prog.tagEnv).am (.declared pNode) (C11.initialDeclaredPtr slP.aid pNode) pNode (Qp.half 1) (.specified (.ptr (nodePtr aid rootTy basePath))) ∗
-          Slice aid 0 (Qp.half 1) am Eeff (encodeInt tInt id) ∗
-          Slice aid 4 1 am Eeff (encodeInt tInt refs)))
-        (.expr a1 (.load (.int tInt))) (.expr a1 (tNf (tLdN 4) "references") [])
-      dsimp only [plug, List.nil_append] at hb
-      iapply hb
-      rw [show "references" = nodeFldName 1 from rfl]
-      iapply eval_local_node_fld_ro_q hprog (did := 4) hv 1 (by decide) 0 (encodeInt tInt id) hne0 hloadP1Pt
-        $$ HpP2' H02' [H1']
-      iintro HpP2'' H02''
-      ihave Hw1 : WritablePointsTo am Eeff (nodeFldPtr aid rootTy basePath 1) (.int tInt) 1 (.specified (.int tInt refs)) $$ [H1']
-      · iapply node_slice_int_to_wpt hprog hv 1 4 refs (by decide) (by decide) hrefs $$ H1'
-      ihave Hp1 : PointsTo am Eeff (nodeFldPtr aid rootTy basePath 1) (.int tInt) 1 (.specified (.int tInt refs)) $$ [Hw1]
-      · unfold WritablePointsTo; icases Hw1 with ⟨_, Hp⟩; iexact Hp
-      iapply C11.IrisLogic.wpΔ_load_int a1 am Eeff _ tInt 1 refs [] $$ Hp1
-      iintro !> Hp1'
-      dsimp only [finish]
-      iapply C11.IrisLogic.wpΔ_val
-      isplitr; · ipureintro; rfl
-      · iframe HpP2'' H02''
-        iapply node_wpt_int_to_slice hprog hv 1 4 refs (by decide) (by decide)
-        unfold WritablePointsTo; isplitr; · ipureintro; exact hv.ro_false
-        · iexact Hp1'
-    · iintro _; dsimp only [tIntV, tNullN]; iapply wpΔ_val_ro; isplitr; · ipureintro; rfl
-      · itrivial
-    · iintro ⟨HpP2', H02', H1'⟩ _
-      isplitr; · ipureintro; rfl
-      · iframe HpP2' H02' H1'
-  · iintro %v1 %v2 %hl %hr %pl %pr %⟨_, _, hpl, hpr⟩ ⟨%hv1, HpP1', H01'⟩ ⟨%hv2, HpP2', H02', H1'⟩
-    subst hv1 hv2
-    have hpw1 := C11.IrisLogic.fpWithin_readOnly_writes_nil hpl
-    have hpw2 := C11.IrisLogic.fpWithin_readOnly_writes_nil hpr
-    have hnoConf : C11.Footprint.conflicts { reads := [], writes := (pl.union pr).writes }
-        (C11.accessWriteEffect G.prog.tagEnv (nodeFldPtr aid rootTy basePath 1) (.int tInt)).exposed = false := by
-      simp [C11.Footprint.union, hpw1, hpw2, C11.Footprint.conflicts]
-    ihave Hw1 : WritablePointsTo am Eeff (nodeFldPtr aid rootTy basePath 1) (.int tInt) 1 (.specified (.int tInt refs)) $$ [H1']
-    · iapply node_slice_int_to_wpt hprog hv 1 4 refs (by decide) (by decide) hrefs $$ H1'
-    have henc1 : C11.encodeObj G.prog.tagEnv (.int tInt) (.specified (.int tInt (refs + 1))) = some (encodeInt tInt (refs + 1)) :=
-      encodeObj_int_ok G.prog.tagEnv (refs + 1) hrefs1
-    have hlen1 : (encodeInt tInt (refs + 1)).length = C11.sizeof G.prog.tagEnv (.int tInt) := by
-      rw [hprog]; exact (encodeInt_length tInt (refs + 1)).trans int_sizeof_s.symm
-    have hrep1 : C11.Represents G.prog.tagEnv (.int tInt) (encodeInt tInt (refs + 1)) (.specified (.int tInt (refs + 1))) := by
-      rw [hprog]; exact represents_int_ok sceneTagEnv (refs + 1) hrefs1
-    dsimp only [Val.ofInt]
-    iapply C11.IrisLogic.wp_store_unseq_val a1 am Eeff _ (.int tInt)
-      (.specified (.int tInt refs)) (.specified (.int tInt (refs + 1))) (encodeInt tInt (refs + 1))
-      hl hr pl pr [] hnoConf (node_valid_notConst hprog hv 1 (by decide)) henc1 hlen1 hrep1
-      (node_valid_effWrite hprog hv 1 (by decide) 4 (.int tInt) (by decide)) $$ Hw1
-    iintro !> Hw1'
-    dsimp only [finish]
-    iapply wp_val
-    c11_cfg
-    iapply wp_transfer_pop_empty a1 4 [] (.block 0) [] nodeRefFun [] hfn1 rfl rfl (Nat.zero_lt_one)
-    iintro !>
-    c11_cfg
-    ihave HvarP : C11.IrisLogic.Var slP (.specified (.ptr (nodePtr aid rootTy basePath))) $$ [HcloseP HpP1' HpP2']
-    · iapply HcloseP $$ HpP1' HpP2'
-    ihave H0_all : Slice aid 0 1 am Eeff (encodeInt tInt id) $$ [H01' H02']
-    · have hsm := (C11.IrisLogic.Slice_split_merge (GF := GF) aid 0 am Eeff (encodeInt tInt id) (Qp.half 1) (Qp.half 1)).mpr
-      rw [Qp.half_add_half 1] at hsm
-      iapply hsm; iframe H01' H02'
-    ihave H1_all : Slice aid 4 1 am Eeff (encodeInt tInt (refs + 1)) $$ [Hw1']
-    · iapply node_wpt_int_to_slice hprog hv 1 4 (refs + 1) (by decide) (by decide) $$ Hw1'
-    iapply C11.IrisLogic.wp_transfer_ret_var a0 slP [] .unit [] nodeRefFun
-      (.specified (.ptr (nodePtr aid rootTy basePath))) hfn0 rfl (by simp [a0, hdP]) $$ HvarP
-    iintro !>
-    c11_cfg
-    c11_val
+  rcases hv with ⟨rfl, rfl, rfl, horig, hdur, hsz, hal, hro⟩ | ⟨rfl, rfl, rfl, horig, hdur, hsz, hal, hro⟩
+  · c11_store H1
+    c11_cfg; c11_return; c11_val
     iapply HΦ
-    isplitr; · ipureintro; exact ⟨hv, hid, hrefs1, hst, hact⟩
-    · iframe H0_all H1_all H2 H3 H4 H5 H6 H7 H8
+    isplitr; · ipureintro; exact ⟨.inl ⟨rfl, rfl, rfl, horig, hdur, hsz, hal, hro⟩, hid, hrefs1, hst, hact⟩
+    · iframe H0 H1 H2 H3 H4 H5 H6 H7 H8
+  · c11_store H1
+    c11_cfg; c11_return; c11_val
+    iapply HΦ
+    isplitr; · ipureintro; exact ⟨.inr ⟨rfl, rfl, rfl, horig, hdur, hsz, hal, hro⟩, hid, hrefs1, hst, hact⟩
+    · iframe H0 H1 H2 H3 H4 H5 H6 H7 H8
 
 -- -------------------------------------------------------------------------
 -- Spec 2: `node_unref(struct Node *n)`
@@ -1361,218 +1100,66 @@ theorem node_unref_spec (hprog : G.prog = sceneMemSafetyProg)
         @ Stuckness.NotStuck; ⊤ {{ Φ }} := by
   intro Φ
   have _ := hpos
-  have hszP8 : C11.sizeof G.prog.tagEnv pNode = 8 := by rw [hprog]; exact pNode_sizeof
-  have hszI4 : C11.sizeof G.prog.tagEnv (.int tInt) = 4 := by rw [hprog]; exact int_sizeof_s
-  have hencP : C11.encodeObj G.prog.tagEnv pNode (.specified (.ptr x.ptr)) =
-      some (C11.encodePtr x.ptr) := encodeObj_ptr_ok G.prog.tagEnv tNode x.ptr
-  have hlenP : (C11.encodePtr x.ptr).length = 8 := C11.encodePtr_length x.ptr
-  have hrepP : C11.Represents G.prog.tagEnv pNode (C11.encodePtr x.ptr) (.specified (.ptr x.ptr)) :=
-    Examples.Common.represents_ptr_ok G.prog.tagEnv tNode x.ptr hszP8
   unfold HeapNode NodeFields
   iintro ⟨Hm, %⟨hv, hid, hrefs, hst, hact⟩, H0, H1, H2, H3, H4, H5, H6, H7, H8⟩ HΦ
-  iapply C11.IrisLogic.wp_bindParams_cons_var 3 5 pNode (.ofPtr x.ptr) (.specified (.ptr x.ptr))
-    [] [] 4 [] [] (C11.encodePtr x.ptr) rfl (by omega) hencP (by omega) hrepP
-  iintro !> %slP %⟨hdP, htP, _hroP⟩ HvarP
-  iapply wp_bindParams_nil_any 3 [(5, slP.aid)] 4 [] []
-  iintro !>
-  let a0 : Activation := ⟨some 3, [], [(5, slP.aid)]⟩
-  have hfn0 : a0.fn.bind (C11.lookupFunById G.prog) = some nodeUnrefFun := by rw [hprog]; rfl
-  iapply wp_transfer_enter a0 4 5 nodeUnrefFun nodeUnrefFun.blocks[4] nodeUnrefFun.scopes[0] [] hfn0 rfl rfl rfl rfl
-  iintro !>
-  simp only [nodeUnrefFun, sceneMemSafetyProg_fn_node_unref, List.getElem_cons_zero, tInt_eq]
-  iapply C11.IrisLogic.wp_enterScope_cons_raw a0 5 6 (.int tInt) [] [] (.block 4) [] (by omega)
-  iintro !> %slR %⟨hdR, htR, _hroR⟩ HrawR
-  c11_cfg
-  let a1 : Activation := ⟨some 3, [⟨5, [(6, slR.aid)]⟩], [(5, slP.aid)]⟩
+  c11_enter_fn [HvarP] [HrawR]
+  rename_i aid_5 aid_6
+  let a1 : Activation := ⟨some 3, [⟨5, [(6, aid_6)]⟩], [(5, aid_5)]⟩
   have hfn1 : a1.fn.bind (C11.lookupFunById G.prog) = some nodeUnrefFun := by rw [hprog]; rfl
-  have hloadP1 : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1 (tLdN 5) (.ofPtr x.ptr)
-      (C11.IrisLogic.Var slP (.specified (.ptr x.ptr))) := by
-    simpa only [hdP] using C11.IrisLogic.roEval_load_var_ptr a1 slP qNone tNode x.ptr
-      nodeUnrefFun htP hfn1 (by rw [hdP]; rfl) (by rw [hdP]; rfl)
+  have _hms1 := node_valid_memberShift hprog (aid := x.aid) hv 1 (by decide)
+  dsimp only [nodeFldName] at _hms1
+  have _hvta1 := node_valid_vta hprog (aid := x.aid) hv 1 (by decide) 4 (.int tInt) (by decide)
+  have _hok1 := node_storeOK hprog (aid := x.aid) hv 1 (by decide) 4 (.int tInt) (by decide)
+  have _hro := hv.ro_false
   -- Block 4: int r = n->references - 1;
-  have hne0 : (encodeInt tInt x.id).length > 0 := by rw [encodeInt_length]; decide
   simp only [qNone_eq]
-  iapply wp_expr_ro a1 _ [.stmt a1 (.initDecl 6 3)]
-  iapply wpΔ_binOp_ro a1 .sub tInt _ _ (.ofInt tInt x.refs) (.ofInt tInt 1) (.ofInt tInt (x.refs - 1))
-    iprop(C11.IrisLogic.Var slP (.specified (.ptr x.ptr)) ∗
-          Slice x.aid 0 1 x.am (.planned tNode) (encodeInt tInt x.id) ∗
-          Slice x.aid 4 1 x.am (.planned tNode) (encodeInt tInt x.refs))
-    iprop(True)
-    (evalTermBinOp_sub_int x.refs 1 hrefs_range (by decide) hrm1_range)
-    $$ [HvarP H0 H1] [] [] [] [Hm H2 H3 H4 H5 H6 H7 H8 HrawR HΦ]
-  · iframe HvarP H0 H1
-  · itrivial
-  · iintro ⟨HvarP', H0', H1'⟩
-    iapply C11.IrisLogic.wpΔ_step_det_pure rfl (by intro r h; cases h) (fun _ _ _ => rfl)
-    iintro !>
-    have hb := C11.IrisLogic.wpΔ_bind_frame (GF := GF) (E := ⊤) (δ := C11.Bound.readOnly)
-      (Φ := fun v => iprop(⌜v = .ofInt tInt x.refs⌝ ∗
-        C11.IrisLogic.Var slP (.specified (.ptr x.ptr)) ∗
-        Slice x.aid 0 1 x.am (.planned tNode) (encodeInt tInt x.id) ∗
-        Slice x.aid 4 1 x.am (.planned tNode) (encodeInt tInt x.refs)))
-      (.expr a1 (.load (.int tInt))) (.expr a1 (tNf (tLdN 5) "references") [])
-    dsimp only [plug, List.nil_append] at hb
-    iapply hb
-    rw [show "references" = nodeFldName 1 from rfl]
-    dsimp only [NodeEntry.ptr] at *
-    iapply eval_local_node_fld_ro_q hprog (did := 5) hv 1 (by decide) 0 (encodeInt tInt x.id) hne0 hloadP1
-      $$ HvarP' H0' [H1']
-    iintro HvarP'' H0''
-    ihave Hw1 : WritablePointsTo x.am (.planned tNode) (nodeFldPtr x.aid tNode [] 1) (.int tInt) 1 (.specified (.int tInt x.refs)) $$ [H1']
-    · iapply node_slice_int_to_wpt hprog hv 1 4 x.refs (by decide) (by decide) hrefs_range $$ H1'
-    ihave Hp1 : PointsTo x.am (.planned tNode) (nodeFldPtr x.aid tNode [] 1) (.int tInt) 1 (.specified (.int tInt x.refs)) $$ [Hw1]
-    · unfold WritablePointsTo; icases Hw1 with ⟨_, Hp⟩; iexact Hp
-    iapply C11.IrisLogic.wpΔ_load_int a1 x.am (.planned tNode) _ tInt 1 x.refs [] $$ Hp1
-    iintro !> Hp1'
-    dsimp only [finish]
-    iapply C11.IrisLogic.wpΔ_val
-    isplitr; · ipureintro; rfl
-    · iframe HvarP'' H0''
-      iapply node_wpt_int_to_slice hprog hv 1 4 x.refs (by decide) (by decide)
-      unfold WritablePointsTo; isplitr; · ipureintro; exact hv.ro_false
-      · iexact Hp1'
-  · iintro _; iapply wpΔ_val_ro; isplitr; · ipureintro; rfl
-    · itrivial
-  · iintro ⟨HvarP', H0', H1'⟩ _
-    dsimp only [finish, Val.ofInt]
-    have hlenM1 : (encodeInt tInt (x.refs - 1)).length = 4 := encodeInt_length tInt (x.refs - 1)
-    have hresR := C11.IrisLogic.wp_resume_initDecl_var (s := Stuckness.NotStuck) (E := ⊤) (Φ := Φ) a1 slR 3 nodeUnrefFun
-      (.specified (.int tInt (x.refs - 1))) (encodeInt tInt (x.refs - 1)) []
-      hfn1 (by rw [hdR]; rfl) (by rw [hdR, htR]; rfl)
-      (by rw [htR]; exact encodeObj_int_ok G.prog.tagEnv (x.refs - 1) hrm1_range)
-      (by rw [htR, hlenM1, hszI4])
-      (by rw [htR]; exact represents_int_ok G.prog.tagEnv (x.refs - 1) hrm1_range)
-    rw [hdR] at hresR
-    iapply hresR $$ HrawR
-    iintro !> HvarR
-    have hloadR1 : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1 (tLdI 6) (.ofInt tInt (x.refs - 1))
-        (C11.IrisLogic.Var slR (.specified (.int tInt (x.refs - 1)))) := by
-      simpa only [hdR] using C11.IrisLogic.roEval_load_var_int a1 slR tInt (x.refs - 1)
-        nodeUnrefFun htR hfn1 (by rw [hdR]; rfl) (by rw [hdR]; rfl)
-    -- Block 3: n->references = r;
+  dsimp only [NodeEntry.ptr] at *
+  c11_eval
+  c11_init as HvarR
+  -- Block 3: n->references = r;
+  c11_cfg
+  simp only [qNone_eq]
+  c11_store H1
+  -- Block 2: if (r == 0) free(n);
+  c11_cfg
+  c11_eval
+  c11_branch h1
+  · have h1' : x.refs = 1 := by omega
+    -- Block 1: free((void *)n); (inside empty scope 6)
+    let a1t : Activation := { a1 with scopes := ⟨6, []⟩ :: a1.scopes }
+    have hfn1t : a1t.fn.bind (C11.lookupFunById G.prog) = some nodeUnrefFun := hfn1
+    iapply wp_transfer_enter_empty a1 1 6 nodeUnrefFun nodeUnrefFun.blocks[1] nodeUnrefFun.scopes[1] [] hfn1 rfl rfl rfl rfl rfl
+    iintro !> !>
     c11_cfg
-    rw [show "references" = nodeFldName 1 from rfl]
-    dsimp only [NodeEntry.ptr] at *
+    iapply wp_term_free
+    iintro !>
     simp only [qNone_eq]
-    iapply store_local_node_int hprog (did := 5) hv 1 4 x.refs (x.refs - 1) (by decide) (by decide)
-      hrefs_range hrm1_range 0 (encodeInt tInt x.id) hne0 (tLdI 6) _ hloadP1
-      $$ HvarP' H0' HvarR H1' [] [Hm H2 H3 H4 H5 H6 H7 H8 HΦ]
-    · iapply hloadR1
-    · iintro HvarP'' H0'' HvarR' H1''
-      dsimp only [finish]
-      c11_cfg
-      -- Block 2: if (r == 0) free(n);
-      iapply wp_expr_ro a1 _ [.stmt a1 (.branch 1 0)]
-      iapply wpΔ_binOp_ro a1 .eq tInt _ _ (.ofInt tInt (x.refs - 1)) (.ofInt tInt 0)
-        (.ofInt tInt (if (x.refs - 1) == 0 then 1 else 0)) _ iprop(True)
-        (evalTermBinOp_eq_int (x.refs - 1) 0 hrm1_range (by decide))
-        $$ HvarR' [] [] [] [Hm H0'' H1'' H2 H3 H4 H5 H6 H7 H8 HvarP'' HΦ]
-      · itrivial
-      · iapply hloadR1
-      · iintro _; iapply wpΔ_val_ro; isplitr; · ipureintro; rfl
-        · itrivial
-      · iintro HvarR1 _
-        by_cases h1 : x.refs = 1
-        · simp only [h1, show ((1 - 1 : Int) == 0) = true from rfl, ↓reduceIte] at *
-          dsimp only [finish]
-          iapply wp_resume_branch_true a1 1 0 (.ofInt tInt 1) [] (fun _ => rfl)
-          iintro !>
-          -- Block 1: free((void *)n); (inside empty scope 6)
-          let a1t : Activation := { a1 with scopes := ⟨6, []⟩ :: a1.scopes }
-          have hfn1t : a1t.fn.bind (C11.lookupFunById G.prog) = some nodeUnrefFun := hfn1
-          have hloadP1t : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1t (tLdN 5) (.ofPtr x.ptr)
-              (C11.IrisLogic.Var slP (.specified (.ptr x.ptr))) := by
-            simpa only [hdP] using C11.IrisLogic.roEval_load_var_ptr a1t slP qNone tNode x.ptr
-              nodeUnrefFun htP hfn1t (by rw [hdP]; rfl) (by rw [hdP]; rfl)
-          iapply wp_transfer_enter_empty a1 1 6 nodeUnrefFun nodeUnrefFun.blocks[1] nodeUnrefFun.scopes[1] [] hfn1 rfl rfl rfl rfl rfl
-          iintro !> !>
-          c11_cfg
-          iapply wp_term_free
-          iintro !>
-          iapply wp_step_det_pure rfl (fun _ _ _ => rfl)
-          iintro !>
-          have hbf := wp_bind_list (s := Stuckness.NotStuck) (E := ⊤) (Φ := Φ)
-            [.expr a1t (.convPtr .void), .expr a1t .free, .stmt a1t (.next 0)] (.expr a1t (tLdN 5) [])
-          rw [plugList_expr] at hbf
-          simp only [qNone_eq]
-          iapply hbf
-          iapply wpΔ_erase
-          iapply C11.IrisLogic.wpΔ_wand $$ [HvarP''] [Hm H0'' H1'' H2 H3 H4 H5 H6 H7 H8 HvarR1 HΦ]
-          · dsimp only [NodeEntry.ptr] at hloadP1t ⊢; iapply hloadP1t $$ HvarP''
-          · iintro %v ⟨%hv', HvarP'''⟩
-            subst hv'
-            dsimp only [finish]
-            have hneX0' : (encodeInt tInt x.id).length > 0 := by rw [encodeInt_length]; decide
-            have hcvVoid : ∀ m, C11.requireLive m x.aid = .ok x.am →
-                C11.convPtr G.prog.tagEnv m .void (nodePtr x.aid tNode []) = .ok (nodePtr x.aid tNode []) := by
-              intro m hreq; rw [hprog]
-              have hdom : C11.resolveDomain sceneTagEnv (.single tNode []) = some ⟨0, tNode, 56, 1⟩ := by decide
-              have hpath : C11.resolvePath sceneTagEnv tNode [] = some (0, tNode) := by decide
-              simp [C11.convPtr, nodePtr, hreq, hdom, hpath,
-                show C11.alignof sceneTagEnv .void = 1 by decide,
-                show C11.isCharacterType .void = false by decide,
-                show C11.typesCompatible tNode .void = false by decide]
-              rfl
-            iapply C11.IrisLogic.wp_step_det_slice hneX0' rfl (fun σ hp _ hreq => by
-              have hcv' := hcvVoid σ.mem hreq
-              simp [C11.stepList, C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr, hp, hcv', finish]
-              rfl) $$ H0''
-            iintro !> H0''
-            have hsz_x : x.am.size = 56 := hv.size_eq
-            have hpx : nodePtr x.aid tNode [] = C11.initialHeapPtr x.aid (some tNode) x.am.size := by
-              rw [hsz_x]; rfl
-            ihave Hfb : FullBlock x.aid x.am (.planned tNode) $$ [H0'' H1'' H2 H3 H4 H5 H6 H7 H8]
-            · iapply nodeFields_to_fullBlock hprog (rootTy := tNode) (basePath := [])
-                (id := x.id) (refs := 0) (st := x.st) (act := x.act)
-                (parent := parent) (first := first) (last := last) (prev := prev) (next := next)
-              unfold NodeFields
-              isplitr; · ipureintro; exact ⟨hv, hid, by decide, hst, hact⟩
-              · rw [show (1 - 1 : Int) = 0 from rfl] at *
-                iframe H0'' H1'' H2 H3 H4 H5 H6 H7 H8
-            simp only [loaded_ofPtr]
-            iapply wp_free a1t (nodePtr x.aid tNode []) tNode x.aid x.am (.planned tNode) [.stmt a1t (.next 0)]
-              (by omega) (by rw [hprog]; change C11.sizeof sceneTagEnv tNode > 0; rw [node_sizeof]; decide) hpx
-              $$ [Hm] Hfb
-            · iexact Hm
-            · iintro !>
-              dsimp only [finish]
-              c11_cfg
-              iapply wp_transfer_pop_empty a1t 6 [⟨5, [(6, slR.aid)]⟩] (.block 0) [] nodeUnrefFun [] hfn1t rfl rfl (by simp [a1t, a1, C11.Activation.scopePath, C11.commonPrefixLen])
-              iintro !>
-              iapply C11.IrisLogic.wp_transfer_pop_var a1 5 slR [] [] (.block 0) [] nodeUnrefFun []
-                (.specified (.int tInt (1 - 1))) hfn1 (by simp [a1, hdR]) rfl (Nat.zero_lt_one) $$ HvarR1
-              iintro !>
-              iapply wp_transfer_pop_empty ⟨some 3, [⟨5, []⟩], [(5, slP.aid)]⟩ 5 [] (.block 0) [] nodeUnrefFun [] hfn1 rfl rfl (Nat.zero_lt_one)
-              iintro !>
-              c11_cfg
-              iapply C11.IrisLogic.wp_transfer_ret_var a0 slP [] .unit [] nodeUnrefFun
-                (.specified (.ptr (nodePtr x.aid tNode []))) hfn0 rfl (by simp [a0, hdP]) $$ HvarP'''
-              iintro !>
-              c11_cfg
-              c11_val
-              iapply HΦ; iempintro
-        · have hz : ((x.refs - 1) == 0) = false := by
-            simp only [beq_eq_false_iff_ne]; omega
-          simp only [hz, Bool.false_eq_true, ↓reduceIte, h1] at *
-          dsimp only [finish]
-          iapply wp_resume_branch_false a1 1 0 (.ofInt tInt 0) [] (fun _ => rfl)
-          iintro !>
-          iapply C11.IrisLogic.wp_transfer_pop_var a1 5 slR [] [] (.block 0) [] nodeUnrefFun []
-            (.specified (.int tInt (x.refs - 1))) hfn1 (by simp [a1, hdR]) rfl (Nat.zero_lt_one) $$ HvarR1
-          iintro !>
-          iapply wp_transfer_pop_empty ⟨some 3, [⟨5, []⟩], [(5, slP.aid)]⟩ 5 [] (.block 0) [] nodeUnrefFun [] hfn1 rfl rfl (Nat.zero_lt_one)
-          iintro !>
-          c11_cfg
-          iapply C11.IrisLogic.wp_transfer_ret_var a0 slP [] .unit [] nodeUnrefFun
-            (.specified (.ptr (nodePtr x.aid tNode []))) hfn0 rfl (by simp [a0, hdP]) $$ HvarP''
-          iintro !>
-          c11_cfg
-          c11_val
-          iapply HΦ
-          isplitl [Hm]
-          · iexact Hm
-          · isplitr; · ipureintro; exact ⟨hv, hid, hrm1_range, hst, hact⟩
-            · iframe H0'' H1'' H2 H3 H4 H5 H6 H7 H8
+    c11_eval
+    have hsz_x : x.am.size = 56 := hv.size_eq
+    have hpx : nodePtr x.aid tNode [] = C11.initialHeapPtr x.aid (some tNode) x.am.size := by
+      rw [hsz_x]; rfl
+    ihave Hfb : FullBlock x.aid x.am (.planned tNode) $$ [H0 H1 H2 H3 H4 H5 H6 H7 H8]
+    · iapply nodeFields_to_fullBlock hprog (rootTy := tNode) (basePath := [])
+        (id := x.id) (refs := 0) (st := x.st) (act := x.act)
+        (parent := parent) (first := first) (last := last) (prev := prev) (next := next)
+      unfold NodeFields
+      isplitr; · ipureintro; exact ⟨hv, hid, by decide, hst, hact⟩
+      · rw [h1', show (1 - 1 : Int) = 0 from rfl] at *
+        iframe H0 H1 H2 H3 H4 H5 H6 H7 H8
+    iapply wp_free a1t (nodePtr x.aid tNode []) tNode x.aid x.am (.planned tNode) [.stmt a1t (.next 0)]
+      (by omega) (by rw [hprog]; change C11.sizeof sceneTagEnv tNode > 0; rw [node_sizeof]; decide) hpx
+      $$ [Hm] Hfb
+    · iexact Hm
+    · iintro !>
+      dsimp only [finish, a1t, a1]
+      c11_cfg; c11_pop_scope; c11_cfg; c11_return; c11_val
+      iapply HΦ; rw [ite_eq_left h1']; iempintro
+  · have h1' : x.refs ≠ 1 := by omega
+    c11_pop_scope; c11_cfg; c11_return; c11_val
+    iapply HΦ; rw [ite_eq_right h1']
+    isplitl [Hm]; · iexact Hm
+    · isplitr; · ipureintro; exact ⟨hv, hid, hrm1_range, hst, hact⟩
+      · iframe H0 H1 H2 H3 H4 H5 H6 H7 H8
 
 -- -------------------------------------------------------------------------
 -- Spec 3: `scene_init(struct Scene *s)`
@@ -1588,129 +1175,61 @@ theorem scene_init_spec (hprog : G.prog = sceneMemSafetyProg)
       WP (ExecExpr.bindParams 0 [(1, pScene, .ofPtr (C11.initialDeclaredPtr aidS tScene))] [] 9 [] [])
         @ Stuckness.NotStuck; ⊤ {{ Φ }} := by
   intro Φ
-  have hszPS8 : C11.sizeof G.prog.tagEnv pScene = 8 := by rw [hprog]; exact pScene_sizeof
-  have hencPS : C11.encodeObj G.prog.tagEnv pScene (.specified (.ptr (C11.initialDeclaredPtr aidS tScene))) =
-      some (C11.encodePtr (C11.initialDeclaredPtr aidS tScene)) := encodeObj_ptr_ok G.prog.tagEnv tScene _
-  have hlenPS : (C11.encodePtr (C11.initialDeclaredPtr aidS tScene)).length = 8 := C11.encodePtr_length _
-  have hrepPS : C11.Represents G.prog.tagEnv pScene (C11.encodePtr (C11.initialDeclaredPtr aidS tScene))
-      (.specified (.ptr (C11.initialDeclaredPtr aidS tScene))) :=
-    Examples.Common.represents_ptr_ok G.prog.tagEnv tScene _ hszPS8
   have hvS : NodeOriginValid tScene [.field 0] (.declared tScene) amS :=
     .inr ⟨rfl, rfl, rfl, horigS, hdurS, hszS, halS, hroS⟩
   iintro HsS HΦ
-  iapply C11.IrisLogic.wp_bindParams_cons_var 0 1 pScene (.ofPtr (C11.initialDeclaredPtr aidS tScene))
-    (.specified (.ptr (C11.initialDeclaredPtr aidS tScene))) [] [] 9 [] []
-    (C11.encodePtr _) rfl (by omega) hencPS (by omega) hrepPS
-  iintro !> %slP %⟨hdP, htP, _hroP⟩ HvarP
-  iapply wp_bindParams_nil_any 0 [(1, slP.aid)] 9 [] []
-  iintro !>
-  let a0 : Activation := ⟨some 0, [], [(1, slP.aid)]⟩
-  have hfn0 : a0.fn.bind (C11.lookupFunById G.prog) = some sceneInitFun := by rw [hprog]; rfl
-  iapply wp_transfer_enter a0 9 1 sceneInitFun sceneInitFun.blocks[9] sceneInitFun.scopes[0] [] hfn0 rfl rfl rfl rfl
-  iintro !>
-  simp only [sceneInitFun, sceneMemSafetyProg_fn_scene_init, List.getElem_cons_zero]
+  c11_bind_params [HvarP]
+  rename_i aid_1
   c11_step
-  let a1 : Activation := ⟨some 0, [⟨1, []⟩], [(1, slP.aid)]⟩
+  c11_alloc_locals
+  let slP : C11.IrisLogic.Slot := ⟨1, aid_1, pScene, false⟩
+  let a1 : Activation := ⟨some 0, [⟨1, []⟩], [(1, aid_1)]⟩
   have hfn1 : a1.fn.bind (C11.lookupFunById G.prog) = some sceneInitFun := by rw [hprog]; rfl
-  have hloadS1 : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1 (tLdS 1)
-      (.ofPtr (C11.initialDeclaredPtr aidS tScene))
-      (C11.IrisLogic.Var slP (.specified (.ptr (C11.initialDeclaredPtr aidS tScene)))) := by
-    simpa only [hdP] using C11.IrisLogic.roEval_load_var_ptr a1 slP qNone tScene
-      (C11.initialDeclaredPtr aidS tScene) sceneInitFun htP hfn1 (by rw [hdP]; rfl) (by rw [hdP]; rfl)
+  have _hms_root := scene_root_memberShift hprog (aidS := aidS) (amS := amS)
+  have _hms0 := node_valid_memberShift hprog (aid := aidS) hvS 0 (by decide)
+  have _hms1 := node_valid_memberShift hprog (aid := aidS) hvS 1 (by decide)
+  have _hms2 := node_valid_memberShift hprog (aid := aidS) hvS 2 (by decide)
+  have _hms3 := node_valid_memberShift hprog (aid := aidS) hvS 3 (by decide)
+  have _hms4 := node_valid_memberShift hprog (aid := aidS) hvS 4 (by decide)
+  have _hms5 := node_valid_memberShift hprog (aid := aidS) hvS 5 (by decide)
+  have _hms6 := node_valid_memberShift hprog (aid := aidS) hvS 6 (by decide)
+  have _hms7 := node_valid_memberShift hprog (aid := aidS) hvS 7 (by decide)
+  have _hms8 := node_valid_memberShift hprog (aid := aidS) hvS 8 (by decide)
+  have _hvta0 := node_valid_vta hprog (aid := aidS) hvS 0 (by decide) 0 (.int tInt) (by decide)
+  have _hvta1 := node_valid_vta hprog (aid := aidS) hvS 1 (by decide) 4 (.int tInt) (by decide)
+  have _hvta2 := node_valid_vta hprog (aid := aidS) hvS 2 (by decide) 8 (.int tInt) (by decide)
+  have _hvta3 := node_valid_vta hprog (aid := aidS) hvS 3 (by decide) 12 (.int tInt) (by decide)
+  have _hok0 := node_storeOK hprog (aid := aidS) hvS 0 (by decide) 0 (.int tInt) (by decide)
+  have _hok1 := node_storeOK hprog (aid := aidS) hvS 1 (by decide) 4 (.int tInt) (by decide)
+  have _hok2 := node_storeOK hprog (aid := aidS) hvS 2 (by decide) 8 (.int tInt) (by decide)
+  have _hok3 := node_storeOK hprog (aid := aidS) hvS 3 (by decide) 12 (.int tInt) (by decide)
+  have _hok4 := node_storeOK hprog (aid := aidS) hvS 4 (by decide) 16 pNode (by decide)
+  have _hok5 := node_storeOK hprog (aid := aidS) hvS 5 (by decide) 24 pNode (by decide)
+  have _hok6 := node_storeOK hprog (aid := aidS) hvS 6 (by decide) 32 pNode (by decide)
+  have _hok7 := node_storeOK hprog (aid := aidS) hvS 7 (by decide) 40 pNode (by decide)
+  have _hok8 := node_storeOK hprog (aid := aidS) hvS 8 (by decide) 48 pNode (by decide)
   icases fullBlock_unspec56_to_slices aidS amS (.declared tScene) $$ HsS
     with ⟨H0, H1, H2, H3, H4, H5, H6, H7, H8⟩
-  have hneU4 : (List.replicate 4 MemByte.unspec).length > 0 := by decide
-  have hne0 : (encodeInt tInt 0).length > 0 := by rw [encodeInt_length]; decide
-  -- Local shorthand to step each of the 9 init blocks
-  have stepInitInt : ∀ (pc pc' ord off : Nat) (n : Int) (offW : Nat) (bsW : List MemByte)
-      (hord : ord < 9) (hrp : C11.resolvePath sceneTagEnv tNode [.field ord] = some (off, .int tInt))
-      (hn : C11.inRange tInt n = true) (hne : bsW.length > 0)
-      (hblk : sceneInitFun.blocks[pc]? = some { scopes := [1], instr := .eval (.store (.int tInt) (tNf (tRoot (tLdS 1)) (nodeFldName ord)) (tIntV n)) pc' }),
-      C11.IrisLogic.Var (GF := GF) slP (.specified (.ptr (C11.initialDeclaredPtr aidS tScene))) -∗
-      Slice aidS offW 1 amS (.declared tScene) bsW -∗
-      Slice aidS off 1 amS (.declared tScene) (List.replicate 4 .unspec) -∗
-      (C11.IrisLogic.Var slP (.specified (.ptr (C11.initialDeclaredPtr aidS tScene))) -∗
-       Slice aidS offW 1 amS (.declared tScene) bsW -∗
-       Slice aidS off 1 amS (.declared tScene) (encodeInt tInt n) -∗
-       WP (ExecExpr.transfer a1 (.block pc') []) @ Stuckness.NotStuck; ⊤ {{ Φ }}) -∗
-      WP (ExecExpr.transfer a1 (.block pc) []) @ Stuckness.NotStuck; ⊤ {{ Φ }} := by
-    intro pc pc' ord off n offW bsW hord hrp hn hne hblk
-    iintro HvarP HsW Hs Hk
-    iapply wp_transfer_block a1 pc [] sceneInitFun _ hfn1 hblk rfl; iintro !>
-    iapply wp_stmt_eval a1 pc pc' _ [] sceneInitFun _ hfn1 hblk rfl; iintro !>
-    iapply wp_node_init_int hprog a1 [.stmt a1 (.next pc')] hvS ord off n hord hrp hn
-      (tNf (tRoot (tLdS 1)) (nodeFldName ord)) (tIntV n)
-      iprop(C11.IrisLogic.Var slP (.specified (.ptr (C11.initialDeclaredPtr aidS tScene))) ∗
-            Slice aidS offW 1 amS (.declared tScene) bsW) iprop(True)
-      $$ [HvarP HsW] [] Hs [] [] [Hk]
-    · iframe HvarP HsW
-    · itrivial
-    · iintro ⟨HvarP', HsW'⟩
-      iapply eval_scene_root_fld_ro hprog hvS ord hord offW bsW hne hloadS1 $$ HvarP' HsW' []
-      iintro HvarP'' HsW''; isplitr; · ipureintro; rfl
-      · iframe HvarP'' HsW''
-    · iintro _; dsimp only [tIntV, tNullN]; iapply wpΔ_val_ro; isplitr; · ipureintro; rfl
-      · itrivial
-    · iintro ⟨HvarP', HsW'⟩ _ Hs'
-      dsimp only [finish]; c11_cfg
-      iapply Hk $$ HvarP' HsW' Hs'
-  have stepInitNull : ∀ (pc pc' ord off : Nat) (offW : Nat) (bsW : List MemByte)
-      (hord : ord < 9) (hrp : C11.resolvePath sceneTagEnv tNode [.field ord] = some (off, pNode))
-      (hne : bsW.length > 0)
-      (hblk : sceneInitFun.blocks[pc]? = some { scopes := [1], instr := .eval (.store pNode (tNf (tRoot (tLdS 1)) (nodeFldName ord)) tNullN) pc' }),
-      C11.IrisLogic.Var (GF := GF) slP (.specified (.ptr (C11.initialDeclaredPtr aidS tScene))) -∗
-      Slice aidS offW 1 amS (.declared tScene) bsW -∗
-      Slice aidS off 1 amS (.declared tScene) (List.replicate 8 .unspec) -∗
-      (C11.IrisLogic.Var slP (.specified (.ptr (C11.initialDeclaredPtr aidS tScene))) -∗
-       Slice aidS offW 1 amS (.declared tScene) bsW -∗
-       WritablePointsTo amS (.declared tScene) (nodeFldPtr aidS tScene [.field 0] ord) pNode 1 (.specified (.ptr .null)) -∗
-       WP (ExecExpr.transfer a1 (.block pc') []) @ Stuckness.NotStuck; ⊤ {{ Φ }}) -∗
-      WP (ExecExpr.transfer a1 (.block pc) []) @ Stuckness.NotStuck; ⊤ {{ Φ }} := by
-    intro pc pc' ord off offW bsW hord hrp hne hblk
-    iintro HvarP HsW Hs Hk
-    iapply wp_transfer_block a1 pc [] sceneInitFun _ hfn1 hblk rfl; iintro !>
-    iapply wp_stmt_eval a1 pc pc' _ [] sceneInitFun _ hfn1 hblk rfl; iintro !>
-    iapply wp_node_init_ptr hprog a1 [.stmt a1 (.next pc')] hvS ord off .null hord hrp
-      (tNf (tRoot (tLdS 1)) (nodeFldName ord)) tNullN
-      iprop(C11.IrisLogic.Var slP (.specified (.ptr (C11.initialDeclaredPtr aidS tScene))) ∗
-            Slice aidS offW 1 amS (.declared tScene) bsW) iprop(True)
-      $$ [HvarP HsW] [] Hs [] [] [Hk]
-    · iframe HvarP HsW
-    · itrivial
-    · iintro ⟨HvarP', HsW'⟩
-      iapply eval_scene_root_fld_ro hprog hvS ord hord offW bsW hne hloadS1 $$ HvarP' HsW' []
-      iintro HvarP'' HsW''; isplitr; · ipureintro; rfl
-      · iframe HvarP'' HsW''
-    · iintro _; dsimp only [tIntV, tNullN]; iapply wpΔ_val_ro; isplitr; · ipureintro; rfl
-      · itrivial
-    · iintro ⟨HvarP', HsW'⟩ _ Hw'
-      dsimp only [finish]; c11_cfg
-      iapply Hk $$ HvarP' HsW' Hw'
-  iapply stepInitInt 9 8 0 0 0 4 _ (by decide) (by decide) ir0 hneU4 rfl $$ HvarP H1 H0
-  iintro HvarP H1 H0
-  iapply stepInitInt 8 7 1 4 1 0 _ (by decide) (by decide) ir1 hne0 rfl $$ HvarP H0 H1
-  iintro HvarP H0 H1
-  iapply stepInitInt 7 6 2 8 0 0 _ (by decide) (by decide) ir0 hne0 rfl $$ HvarP H0 H2
-  iintro HvarP H0 H2
-  iapply stepInitInt 6 5 3 12 0 0 _ (by decide) (by decide) ir0 hne0 rfl $$ HvarP H0 H3
-  iintro HvarP H0 H3
-  iapply stepInitNull 5 4 4 16 0 _ (by decide) (by decide) hne0 rfl $$ HvarP H0 H4
-  iintro HvarP H0 H4
-  iapply stepInitNull 4 3 5 24 0 _ (by decide) (by decide) hne0 rfl $$ HvarP H0 H5
-  iintro HvarP H0 H5
-  iapply stepInitNull 3 2 6 32 0 _ (by decide) (by decide) hne0 rfl $$ HvarP H0 H6
-  iintro HvarP H0 H6
-  iapply stepInitNull 2 1 7 40 0 _ (by decide) (by decide) hne0 rfl $$ HvarP H0 H7
-  iintro HvarP H0 H7
-  iapply stepInitNull 1 0 8 48 0 _ (by decide) (by decide) hne0 rfl $$ HvarP H0 H8
-  iintro HvarP H0 H8
-  iapply wp_transfer_pop_empty a1 1 [] (.block 0) [] sceneInitFun [] hfn1 rfl rfl (Nat.zero_lt_one)
-  iintro !>
-  c11_cfg
-  iapply C11.IrisLogic.wp_transfer_ret_var a0 slP [] .unit [] sceneInitFun
-    (.specified (.ptr (C11.initialDeclaredPtr aidS tScene))) hfn0 rfl (by simp [a0, hdP]) $$ HvarP
-  iintro !>
-  c11_cfg
+  ihave H4 : WritablePointsTo amS (.declared tScene) (nodeFldPtr aidS tScene [.field 0] 4) pNode 1 (.unspecified pNode) $$ [H4]
+  · iapply node_unspec8_to_wpt_ptr hprog hvS 4 16 (by decide) (by decide) $$ H4
+  ihave H5 : WritablePointsTo amS (.declared tScene) (nodeFldPtr aidS tScene [.field 0] 5) pNode 1 (.unspecified pNode) $$ [H5]
+  · iapply node_unspec8_to_wpt_ptr hprog hvS 5 24 (by decide) (by decide) $$ H5
+  ihave H6 : WritablePointsTo amS (.declared tScene) (nodeFldPtr aidS tScene [.field 0] 6) pNode 1 (.unspecified pNode) $$ [H6]
+  · iapply node_unspec8_to_wpt_ptr hprog hvS 6 32 (by decide) (by decide) $$ H6
+  ihave H7 : WritablePointsTo amS (.declared tScene) (nodeFldPtr aidS tScene [.field 0] 7) pNode 1 (.unspecified pNode) $$ [H7]
+  · iapply node_unspec8_to_wpt_ptr hprog hvS 7 40 (by decide) (by decide) $$ H7
+  ihave H8 : WritablePointsTo amS (.declared tScene) (nodeFldPtr aidS tScene [.field 0] 8) pNode 1 (.unspecified pNode) $$ [H8]
+  · iapply node_unspec8_to_wpt_ptr hprog hvS 8 48 (by decide) (by decide) $$ H8
+  c11_cfg; c11_store H0
+  c11_cfg; c11_store H1
+  c11_cfg; c11_store H2
+  c11_cfg; c11_store H3
+  c11_cfg; c11_store H4
+  c11_cfg; c11_store H5
+  c11_cfg; c11_store H6
+  c11_cfg; c11_store H7
+  c11_cfg; c11_store H8
+  c11_cfg; c11_return
   c11_val
   iapply HΦ
   unfold SceneInv NodeFields DLLSeg
@@ -1718,7 +1237,8 @@ theorem scene_init_spec (hprog : G.prog = sceneMemSafetyProg)
   isplitr; · ipureintro; simp
   · isplitl [H0 H1 H2 H3 H4 H5 H6 H7 H8]
     · isplitr; · ipureintro; exact ⟨hvS, ir0, ir1, ir0, ir0⟩
-      · iframe H0 H1 H2 H3 H4 H5 H6 H7 H8
+      · simp only [nodeFldPtr, List.cons_append, List.nil_append, pNode, Examples.Common.qNone, tNode, tScene] at *
+        iframe H0 H1 H2 H3 H4 H5 H6 H7 H8
     · ipureintro; exact ⟨rfl, rfl⟩
 
 -- -------------------------------------------------------------------------
@@ -1737,35 +1257,19 @@ theorem node_new_spec (hprog : G.prog = sceneMemSafetyProg)
       WP (ExecExpr.bindParams 1 [(2, .int tInt, .ofInt tInt id)] [] 13 [] [])
         @ Stuckness.NotStuck; ⊤ {{ Φ }} := by
   intro Φ
-  have hszI4 : C11.sizeof G.prog.tagEnv (.int tInt) = 4 := by rw [hprog]; exact int_sizeof_s
-  have hszP8 : C11.sizeof G.prog.tagEnv pNode = 8 := by rw [hprog]; exact pNode_sizeof
   have hszN56 : C11.sizeof G.prog.tagEnv tNode = 56 := by rw [hprog]; exact node_sizeof
   have halN8 : C11.alignof G.prog.tagEnv tNode = 8 := by rw [hprog]; exact node_alignof
-  have hencI : C11.encodeObj G.prog.tagEnv (.int tInt) (.specified (.int tInt id)) = some (encodeInt tInt id) :=
-    encodeObj_int_ok G.prog.tagEnv id hid
-  have hlenI : (encodeInt tInt id).length = 4 := encodeInt_length tInt id
-  have hrepI : C11.Represents G.prog.tagEnv (.int tInt) (encodeInt tInt id) (.specified (.int tInt id)) :=
-    represents_int_ok G.prog.tagEnv id hid
   iintro HΦ
-  iapply C11.IrisLogic.wp_bindParams_cons_var 1 2 (.int tInt) (.ofInt tInt id) (.specified (.int tInt id))
-    [] [] 13 [] [] (encodeInt tInt id) rfl (by omega) hencI (by omega) hrepI
-  iintro !> %slId %⟨hdId, htId, _hroId⟩ HvarId
-  iapply wp_bindParams_nil_any 1 [(2, slId.aid)] 13 [] []
-  iintro !>
-  let a0 : Activation := ⟨some 1, [], [(2, slId.aid)]⟩
-  have hfn0 : a0.fn.bind (C11.lookupFunById G.prog) = some nodeNewFun := by rw [hprog]; rfl
-  iapply wp_transfer_enter a0 13 2 nodeNewFun nodeNewFun.blocks[13] nodeNewFun.scopes[0] [] hfn0 rfl rfl rfl rfl
-  iintro !>
-  simp only [nodeNewFun, sceneMemSafetyProg_fn_node_new, List.getElem_cons_zero, qNone_eq]
-  iapply C11.IrisLogic.wp_enterScope_cons_raw a0 2 3 pNode [] [] (.block 13) [] (by omega)
-  iintro !> %slN %⟨hdN, htN, _hroN⟩ HrawN
-  c11_cfg
-  let a1 : Activation := ⟨some 1, [⟨2, [(3, slN.aid)]⟩], [(2, slId.aid)]⟩
+  c11_enter_fn [HvarId] [HrawN]
+  rename_i aid_2 aid_3
+  let slId : C11.IrisLogic.Slot := ⟨2, aid_2, .int tInt, false⟩
+  let slN : C11.IrisLogic.Slot := ⟨3, aid_3, pNode, false⟩
+  let a1 : Activation := ⟨some 1, [⟨2, [(3, aid_3)]⟩], [(2, aid_2)]⟩
   have hfn1 : a1.fn.bind (C11.lookupFunById G.prog) = some nodeNewFun := by rw [hprog]; rfl
   have hloadId1 : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1 (tLdI 2) (.ofInt tInt id)
-      (C11.IrisLogic.Var slId (.specified (.int tInt id))) := by
-    simpa only [hdId] using C11.IrisLogic.roEval_load_var_int a1 slId tInt id
-      nodeNewFun htId hfn1 (by rw [hdId]; rfl) (by rw [hdId]; rfl)
+      (C11.IrisLogic.Var slId (.specified (.int tInt id))) :=
+    C11.IrisLogic.roEval_load_var_int a1 slId tInt id
+      nodeNewFun rfl hfn1 rfl rfl
   -- Block 13: struct Node *n = malloc(sizeof(struct Node));
   iapply wp_step_det_pure rfl (fun _ _ _ => rfl)
   iintro !>
@@ -1778,75 +1282,24 @@ theorem node_new_spec (hprog : G.prog = sceneMemSafetyProg)
     iapply wp_step_det_pure rfl (fun σ _ _ => by
       simp [C11.stepList, C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr, C11.convPtr, finish]; rfl)
     iintro !>
-    have hresN := C11.IrisLogic.wp_resume_initDecl_var (s := Stuckness.NotStuck) (E := ⊤) (Φ := Φ) a1 slN 12 nodeNewFun
-      (.specified (.ptr .null)) (C11.encodePtr .null) []
-      hfn1 (by rw [hdN]; rfl) (by rw [hdN, htN]; rfl)
-      (by rw [htN]; exact encodeObj_ptr_ok G.prog.tagEnv tNode .null)
-      (by rw [htN, C11.encodePtr_length]; omega)
-      (by rw [htN]; exact Examples.Common.represents_ptr_ok G.prog.tagEnv tNode .null hszP8)
-    rw [hdN] at hresN
-    iapply hresN $$ HrawN
-    iintro !> HvarN
-    have hloadN1 : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1 (tLdN 3) (.ofPtr .null)
-        (C11.IrisLogic.Var slN (.specified (.ptr .null))) := by
-      simpa only [hdN] using C11.IrisLogic.roEval_load_var_ptr a1 slN qNone tNode .null
-        nodeNewFun htN hfn1 (by rw [hdN]; rfl) (by rw [hdN]; rfl)
+    c11_init as HvarN
     -- Block 12: if (n == NULL) return NULL;
     c11_cfg
-    iapply wp_expr_ro a1 _ [.stmt a1 (.branch 11 10)]
-    iapply C11.IrisLogic.wpΔ_step_det_pure rfl (by intro r h; cases h) (fun _ _ _ => rfl)
-    iintro !>
-    have hb := C11.IrisLogic.wpΔ_bind_frame (GF := GF) (E := ⊤) (δ := C11.Bound.readOnly)
-      (Φ := fun v => iprop(WP (finish v [.stmt a1 (.branch 11 10)]) @ Stuckness.NotStuck; ⊤ {{ Φ }}))
-      (.expr a1 (.ptrCmpJoin .eq)) (ExecExpr.unseqInit (.expr a1 (tLdN 3) []) (.expr a1 (.convPtr tNode tNullN) []) [])
-    dsimp only [plug, ExecExpr.unseqInit, List.nil_append, tNullN] at hb ⊢
     simp only [qNone_eq]
-    iapply hb
-    have hu := wp_unseq (GF := GF) (E := ⊤) (δ1 := C11.Bound.readOnly) (δ2 := C11.Bound.readOnly)
-      (e1 := .expr a1 (tLdN 3) []) (e2 := .expr a1 (.convPtr tNode tNullN) [])
-      (Φ1 := fun v => iprop(⌜v = .ofPtr .null⌝ ∗ C11.IrisLogic.Var slN (.specified (.ptr .null))))
-      (Φ2 := fun v => iprop(⌜v = .ofPtr .null⌝))
-      (Ψ := fun v => iprop(C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly ⊤
-        (ExecExpr.resume (.expr a1 (.ptrCmpJoin .eq)) v [])
-        (fun v => iprop(WP (finish v [.stmt a1 (.branch 11 10)]) @ Stuckness.NotStuck; ⊤ {{ Φ }}))))
-      boundIndep_readOnly (by simp [C11.hasActiveCall])
-    rw [bound_readOnly_union] at hu
-    dsimp only [ExecExpr.unseqInit] at hu
-    iapply hu $$ [HvarN] [] [HvarId HΦ]
-    · iapply hloadN1 $$ HvarN
-    · dsimp only [tNullN]; iapply wpΔ_convNull_ro; ipureintro; rfl
-    · iintro %v1 %v2 ⟨%hv1, HvarN'⟩ %hv2
-      subst hv1 hv2
-      iapply C11.IrisLogic.wpΔ_step_det_pure rfl (by intro r h; cases h) (fun σ _ _ => by
-        simp [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr, C11.ptrCmp, finish]
-        rfl)
-      iintro !>
-      iapply C11.IrisLogic.wpΔ_val
-      dsimp only [finish]
-      iapply wp_resume_branch_true a1 11 10 (.ofInt tInt 1) [] (fun _ => rfl)
-      iintro !>
-      -- Block 11: return NULL; (inside empty scope 3)
-      let a1t : Activation := { a1 with scopes := ⟨3, []⟩ :: a1.scopes }
-      have hfn1t : a1t.fn.bind (C11.lookupFunById G.prog) = some nodeNewFun := hfn1
-      iapply wp_transfer_enter_empty a1 11 3 nodeNewFun nodeNewFun.blocks[11] nodeNewFun.scopes[1] [] hfn1 rfl rfl rfl rfl rfl
-      iintro !> !>
-      c11_cfg
-      iapply wp_term_val a1t (.ofPtr .null) _
-      iintro !>
-      dsimp only [finish, a1t, a1]
-      c11_cfg
-      iapply C11.IrisLogic.wp_transfer_pop_var a1 2 slN [] [] (.ret (.ofPtr .null)) [] nodeNewFun []
-        (.specified (.ptr .null)) hfn1 (by simp [a1, hdN]) rfl (Nat.zero_lt_one) $$ HvarN'
-      iintro !>
-      iapply wp_transfer_pop_empty ⟨some 1, [⟨2, []⟩], [(2, slId.aid)]⟩ 2 [] (.ret (.ofPtr .null)) [] nodeNewFun [] hfn1 rfl rfl (Nat.zero_lt_one)
-      iintro !>
-      iapply C11.IrisLogic.wp_transfer_ret_var a0 slId [] (.ofPtr .null) [] nodeNewFun
-        (.specified (.int tInt id)) hfn0 rfl (by simp [a0, hdId]) $$ HvarId
-      iintro !>
-      c11_cfg
-      c11_val
-      iapply HΦ
-      ileft; ipureintro; rfl
+    c11_eval
+    iapply wp_resume_branch_true a1 11 10 (.ofInt tInt 1) [] (fun _ => rfl)
+    iintro !>
+    -- Block 11: return NULL; (inside empty scope 3)
+    let a1t : Activation := { a1 with scopes := ⟨3, []⟩ :: a1.scopes }
+    iapply wp_transfer_enter_empty a1 11 3 nodeNewFun nodeNewFun.blocks[11] nodeNewFun.scopes[1] [] hfn1 rfl rfl rfl rfl rfl
+    iintro !> !>
+    c11_cfg
+    iapply wp_term_val a1t (.ofPtr .null) _
+    iintro !>
+    dsimp only [finish, a1t, a1]
+    c11_return; c11_val
+    iapply HΦ
+    ileft; ipureintro; rfl
   · -- Branch B: malloc succeeded -> initialize all 9 fields and return `x.ptr`
     iintro %aidH %pH %amH %⟨hpH_eq, hdurH, horigH, hszH, halH, hroH⟩ HmH HsH
     dsimp only [finish]
@@ -1869,189 +1322,69 @@ theorem node_new_spec (hprog : G.prog = sceneMemSafetyProg)
         simp [C11.stepList, C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr, hp, hcv', finish]
         rfl) $$ HsH
     iintro !> HsH
-    have hresN := C11.IrisLogic.wp_resume_initDecl_var (s := Stuckness.NotStuck) (E := ⊤) (Φ := Φ) a1 slN 12 nodeNewFun
-      (.specified (.ptr pH)) (C11.encodePtr pH) []
-      hfn1 (by rw [hdN]; rfl) (by rw [hdN, htN]; rfl)
-      (by rw [htN]; exact encodeObj_ptr_ok G.prog.tagEnv tNode pH)
-      (by rw [htN, C11.encodePtr_length]; omega)
-      (by rw [htN]; exact Examples.Common.represents_ptr_ok G.prog.tagEnv tNode pH hszP8)
-    rw [hdN] at hresN
-    iapply hresN $$ HrawN
-    iintro !> HvarN
-    have hloadN1 : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1 (tLdN 3) (.ofPtr pH)
-        (C11.IrisLogic.Var slN (.specified (.ptr pH))) := by
-      simpa only [hdN] using C11.IrisLogic.roEval_load_var_ptr a1 slN qNone tNode pH
-        nodeNewFun htN hfn1 (by rw [hdN]; rfl) (by rw [hdN]; rfl)
+    c11_init as HvarN
     icases fullBlock_unspec56_to_slices aidH amH (.planned tNode) $$ HsH
       with ⟨H0, H1, H2, H3, H4, H5, H6, H7, H8⟩
-    have hneU4 : (List.replicate 4 MemByte.unspec).length > 0 := by decide
-    have hne0 : (encodeInt tInt id).length > 0 := by rw [encodeInt_length]; decide
     -- Block 12: if (n == NULL) -> false
     c11_cfg
-    iapply wp_expr_ro a1 _ [.stmt a1 (.branch 11 10)]
-    iapply C11.IrisLogic.wpΔ_step_det_pure rfl (by intro r h; cases h) (fun _ _ _ => rfl)
-    iintro !>
-    have hb := C11.IrisLogic.wpΔ_bind_frame (GF := GF) (E := ⊤) (δ := C11.Bound.readOnly)
-      (Φ := fun v => iprop(WP (finish v [.stmt a1 (.branch 11 10)]) @ Stuckness.NotStuck; ⊤ {{ Φ }}))
-      (.expr a1 (.ptrCmpJoin .eq)) (ExecExpr.unseqInit (.expr a1 (tLdN 3) []) (.expr a1 (.convPtr tNode tNullN) []) [])
-    dsimp only [plug, ExecExpr.unseqInit, List.nil_append, tNullN] at hb ⊢
     simp only [qNone_eq]
-    iapply hb
-    have hu := wp_unseq (GF := GF) (E := ⊤) (δ1 := C11.Bound.readOnly) (δ2 := C11.Bound.readOnly)
-      (e1 := .expr a1 (tLdN 3) []) (e2 := .expr a1 (.convPtr tNode tNullN) [])
-      (Φ1 := fun v => iprop(⌜v = .ofPtr pH⌝ ∗ C11.IrisLogic.Var slN (.specified (.ptr pH))))
-      (Φ2 := fun v => iprop(⌜v = .ofPtr .null⌝))
-      (Ψ := fun v => iprop(C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly ⊤
-        (ExecExpr.resume (.expr a1 (.ptrCmpJoin .eq)) v [])
-        (fun v => iprop(WP (finish v [.stmt a1 (.branch 11 10)]) @ Stuckness.NotStuck; ⊤ {{ Φ }}))))
-      boundIndep_readOnly (by simp [C11.hasActiveCall])
-    rw [bound_readOnly_union] at hu
-    dsimp only [ExecExpr.unseqInit] at hu
-    iapply hu $$ [HvarN] [] [HmH H0 H1 H2 H3 H4 H5 H6 H7 H8 HvarId HΦ]
-    · iapply hloadN1 $$ HvarN
-    · dsimp only [tNullN]; iapply wpΔ_convNull_ro; ipureintro; rfl
-    · iintro %v1 %v2 ⟨%hv1, HvarN'⟩ %hv2
-      subst hv1 hv2
-      have hcmp0 := nodePtr_cmp_null hprog (aid := aidH) hvH .eq (.inl rfl)
-      iapply C11.IrisLogic.wpΔ_step_det_slice hneU4 rfl (by intro r h; cases h) (fun σ hp _ hreq => by
-        have hc' := hcmp0 σ.mem hreq
-        rw [← hpH_node] at hc'
-        simp [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr, hp, hc', finish]
-        rfl) $$ H0
-      iintro !> H0
-      iapply C11.IrisLogic.wpΔ_val
-      dsimp only [finish]
-      iapply wp_resume_branch_false a1 11 10 (.ofInt tInt 0) [] (fun _ => rfl)
-      iintro !>
-      -- Rewrite `pH` to `nodePtr aidH tNode []` for field helpers
-      rw [hpH_node] at *
-      have hloadN1' : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1 (tLdN 3) (.ofPtr (nodePtr aidH tNode []))
-          (C11.IrisLogic.Var slN (.specified (.ptr (nodePtr aidH tNode [])))) := by
-        simpa only [hdN] using C11.IrisLogic.roEval_load_var_ptr a1 slN qNone tNode (nodePtr aidH tNode [])
-          nodeNewFun htN hfn1 (by rw [hdN]; rfl) (by rw [hdN]; rfl)
-      -- Block 10: n->id = id;
-      c11_cfg
-      simp only [qNone_eq]
-      iapply wp_node_init_int hprog a1 [.stmt a1 (.next 9)] hvH 0 0 id (by decide) (by decide) hid
-        (tNf (tLdN 3) "id") (tLdI 2)
-        iprop(C11.IrisLogic.Var slN (.specified (.ptr (nodePtr aidH tNode []))) ∗
-              Slice aidH 4 1 amH (.planned tNode) (List.replicate 4 .unspec))
-        (C11.IrisLogic.Var slId (.specified (.int tInt id)))
-        $$ [HvarN' H1] HvarId H0 [] [] [HmH H2 H3 H4 H5 H6 H7 H8 HΦ]
-      · iframe HvarN' H1
-      · iintro ⟨HvarN1, H1'⟩
-        rw [show "id" = nodeFldName 0 from rfl]
-        iapply eval_local_node_fld_ro_q hprog (did := 3) hvH 0 (by decide) 4 _ hneU4 hloadN1' $$ HvarN1 H1' []
-        iintro HvarN2 H1''; isplitr; · ipureintro; rfl
-        · iframe HvarN2 H1''
-      · iapply hloadId1
-      · iintro ⟨HvarN', H1⟩ HvarId' H0
-        dsimp only [finish]; c11_step
-        have stepInitInt : ∀ (pc pc' ord off : Nat) (n : Int)
-            (hord : ord < 9) (hrp : C11.resolvePath sceneTagEnv tNode [.field ord] = some (off, .int tInt))
-            (hn : C11.inRange tInt n = true)
-            (hblk : nodeNewFun.blocks[pc]? = some { scopes := [2], instr := .eval (.store (.int tInt) (tNf (tLdN 3) (nodeFldName ord)) (tIntV n)) pc' }),
-            C11.IrisLogic.Var (GF := GF) slN (.specified (.ptr (nodePtr aidH tNode []))) -∗
-            Slice aidH 0 1 amH (.planned tNode) (encodeInt tInt id) -∗
-            Slice aidH off 1 amH (.planned tNode) (List.replicate 4 .unspec) -∗
-            (C11.IrisLogic.Var slN (.specified (.ptr (nodePtr aidH tNode []))) -∗
-             Slice aidH 0 1 amH (.planned tNode) (encodeInt tInt id) -∗
-             Slice aidH off 1 amH (.planned tNode) (encodeInt tInt n) -∗
-             WP (ExecExpr.transfer a1 (.block pc') []) @ Stuckness.NotStuck; ⊤ {{ Φ }}) -∗
-            WP (ExecExpr.transfer a1 (.block pc) []) @ Stuckness.NotStuck; ⊤ {{ Φ }} := by
-          intro pc pc' ord off n hord hrp hn hblk
-          iintro HvarP HsW Hs Hk
-          iapply wp_transfer_block a1 pc [] nodeNewFun _ hfn1 hblk rfl; iintro !>
-          iapply wp_stmt_eval a1 pc pc' _ [] nodeNewFun _ hfn1 hblk rfl; iintro !>
-          iapply wp_node_init_int hprog a1 [.stmt a1 (.next pc')] hvH ord off n hord hrp hn
-            (tNf (tLdN 3) (nodeFldName ord)) (tIntV n)
-            iprop(C11.IrisLogic.Var slN (.specified (.ptr (nodePtr aidH tNode []))) ∗
-                  Slice aidH 0 1 amH (.planned tNode) (encodeInt tInt id)) iprop(True)
-            $$ [HvarP HsW] [] Hs [] [] [Hk]
-          · iframe HvarP HsW
-          · itrivial
-          · iintro ⟨HvarP', HsW'⟩
-            iapply eval_local_node_fld_ro_q hprog hvH ord hord 0 _ hne0 hloadN1' $$ HvarP' HsW' []
-            iintro HvarP'' HsW''; isplitr; · ipureintro; rfl
-            · iframe HvarP'' HsW''
-          · iintro _; dsimp only [tIntV, tNullN]; iapply wpΔ_val_ro; isplitr; · ipureintro; rfl
-            · itrivial
-          · iintro ⟨HvarP', HsW'⟩ _ Hs'
-            dsimp only [finish]; c11_cfg
-            iapply Hk $$ HvarP' HsW' Hs'
-        have stepInitNull : ∀ (pc pc' ord off : Nat)
-            (hord : ord < 9) (hrp : C11.resolvePath sceneTagEnv tNode [.field ord] = some (off, pNode))
-            (hblk : nodeNewFun.blocks[pc]? = some { scopes := [2], instr := .eval (.store pNode (tNf (tLdN 3) (nodeFldName ord)) tNullN) pc' }),
-            C11.IrisLogic.Var (GF := GF) slN (.specified (.ptr (nodePtr aidH tNode []))) -∗
-            Slice aidH 0 1 amH (.planned tNode) (encodeInt tInt id) -∗
-            Slice aidH off 1 amH (.planned tNode) (List.replicate 8 .unspec) -∗
-            (C11.IrisLogic.Var slN (.specified (.ptr (nodePtr aidH tNode []))) -∗
-             Slice aidH 0 1 amH (.planned tNode) (encodeInt tInt id) -∗
-             WritablePointsTo amH (.planned tNode) (nodeFldPtr aidH tNode [] ord) pNode 1 (.specified (.ptr .null)) -∗
-             WP (ExecExpr.transfer a1 (.block pc') []) @ Stuckness.NotStuck; ⊤ {{ Φ }}) -∗
-            WP (ExecExpr.transfer a1 (.block pc) []) @ Stuckness.NotStuck; ⊤ {{ Φ }} := by
-          intro pc pc' ord off hord hrp hblk
-          iintro HvarP HsW Hs Hk
-          iapply wp_transfer_block a1 pc [] nodeNewFun _ hfn1 hblk rfl; iintro !>
-          iapply wp_stmt_eval a1 pc pc' _ [] nodeNewFun _ hfn1 hblk rfl; iintro !>
-          iapply wp_node_init_ptr hprog a1 [.stmt a1 (.next pc')] hvH ord off .null hord hrp
-            (tNf (tLdN 3) (nodeFldName ord)) tNullN
-            iprop(C11.IrisLogic.Var slN (.specified (.ptr (nodePtr aidH tNode []))) ∗
-                  Slice aidH 0 1 amH (.planned tNode) (encodeInt tInt id)) iprop(True)
-            $$ [HvarP HsW] [] Hs [] [] [Hk]
-          · iframe HvarP HsW
-          · itrivial
-          · iintro ⟨HvarP', HsW'⟩
-            iapply eval_local_node_fld_ro_q hprog hvH ord hord 0 _ hne0 hloadN1' $$ HvarP' HsW' []
-            iintro HvarP'' HsW''; isplitr; · ipureintro; rfl
-            · iframe HvarP'' HsW''
-          · iintro _; dsimp only [tIntV, tNullN]; iapply wpΔ_val_ro; isplitr; · ipureintro; rfl
-            · itrivial
-          · iintro ⟨HvarP', HsW'⟩ _ Hw'
-            dsimp only [finish]; c11_cfg
-            iapply Hk $$ HvarP' HsW' Hw'
-        iapply stepInitInt 9 8 1 4 1 (by decide) (by decide) ir1 rfl $$ HvarN' H0 H1
-        iintro HvarN' H0 H1
-        iapply stepInitInt 8 7 2 8 0 (by decide) (by decide) ir0 rfl $$ HvarN' H0 H2
-        iintro HvarN' H0 H2
-        iapply stepInitInt 7 6 3 12 0 (by decide) (by decide) ir0 rfl $$ HvarN' H0 H3
-        iintro HvarN' H0 H3
-        iapply stepInitNull 6 5 4 16 (by decide) (by decide) rfl $$ HvarN' H0 H4
-        iintro HvarN' H0 H4
-        iapply stepInitNull 5 4 5 24 (by decide) (by decide) rfl $$ HvarN' H0 H5
-        iintro HvarN' H0 H5
-        iapply stepInitNull 4 3 6 32 (by decide) (by decide) rfl $$ HvarN' H0 H6
-        iintro HvarN' H0 H6
-        iapply stepInitNull 3 2 7 40 (by decide) (by decide) rfl $$ HvarN' H0 H7
-        iintro HvarN' H0 H7
-        iapply stepInitNull 2 1 8 48 (by decide) (by decide) rfl $$ HvarN' H0 H8
-        iintro HvarN' H0 H8
-        -- Block 1: return n;
-        c11_cfg
-        iapply wp_expr_ro a1 _ [.stmt a1 .ret]
-        simp only [qNone_eq]
-        iapply C11.IrisLogic.wpΔ_wand $$ [HvarN'] [HmH H0 H1 H2 H3 H4 H5 H6 H7 H8 HvarId' HΦ]
-        · iapply hloadN1' $$ HvarN'
-        · iintro %v ⟨%hv', HvarN''⟩; subst hv'; dsimp only [finish]
-          c11_cfg
-          iapply C11.IrisLogic.wp_transfer_pop_var a1 2 slN [] [] (.ret (.ofPtr (nodePtr aidH tNode []))) [] nodeNewFun []
-            (.specified (.ptr (nodePtr aidH tNode []))) hfn1 (by simp [a1, hdN]) rfl (Nat.zero_lt_one) $$ HvarN''
-          iintro !>
-          iapply wp_transfer_pop_empty ⟨some 1, [⟨2, []⟩], [(2, slId.aid)]⟩ 2 [] (.ret (.ofPtr (nodePtr aidH tNode []))) [] nodeNewFun [] hfn1 rfl rfl (Nat.zero_lt_one)
-          iintro !>
-          iapply C11.IrisLogic.wp_transfer_ret_var a0 slId [] (.ofPtr (nodePtr aidH tNode [])) [] nodeNewFun
-            (.specified (.int tInt id)) hfn0 rfl (by simp [a0, hdId]) $$ HvarId'
-          iintro !>
-          c11_cfg
-          c11_val
-          let x : NodeEntry := ⟨aidH, amH, id, 1, 0, 0, .null, .null⟩
-          iapply HΦ
-          iright; iexists x
-          isplitr; · ipureintro; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-          · unfold HeapNode NodeFields
-            isplitl [HmH]; · dsimp only [x, NodeEntry.ptr]; iexact HmH
-            isplitr; · ipureintro; exact ⟨hvH, hid, ir1, ir0, ir0⟩
-            · iframe H0 H1 H2 H3 H4 H5 H6 H7 H8
+    rw [hpH_node] at *
+    c11_eval
+    iapply wp_resume_branch_false a1 11 10 (.ofInt tInt 0) [] (fun _ => rfl)
+    iintro !>
+    have _hms0 := node_valid_memberShift hprog (aid := aidH) hvH 0 (by decide)
+    have _hms1 := node_valid_memberShift hprog (aid := aidH) hvH 1 (by decide)
+    have _hms2 := node_valid_memberShift hprog (aid := aidH) hvH 2 (by decide)
+    have _hms3 := node_valid_memberShift hprog (aid := aidH) hvH 3 (by decide)
+    have _hms4 := node_valid_memberShift hprog (aid := aidH) hvH 4 (by decide)
+    have _hms5 := node_valid_memberShift hprog (aid := aidH) hvH 5 (by decide)
+    have _hms6 := node_valid_memberShift hprog (aid := aidH) hvH 6 (by decide)
+    have _hms7 := node_valid_memberShift hprog (aid := aidH) hvH 7 (by decide)
+    have _hms8 := node_valid_memberShift hprog (aid := aidH) hvH 8 (by decide)
+    have _hvta0 := node_valid_vta hprog (aid := aidH) hvH 0 (by decide) 0 (.int tInt) (by decide)
+    have _hvta1 := node_valid_vta hprog (aid := aidH) hvH 1 (by decide) 4 (.int tInt) (by decide)
+    have _hvta2 := node_valid_vta hprog (aid := aidH) hvH 2 (by decide) 8 (.int tInt) (by decide)
+    have _hvta3 := node_valid_vta hprog (aid := aidH) hvH 3 (by decide) 12 (.int tInt) (by decide)
+    have _hok0 := node_storeOK hprog (aid := aidH) hvH 0 (by decide) 0 (.int tInt) (by decide)
+    have _hok1 := node_storeOK hprog (aid := aidH) hvH 1 (by decide) 4 (.int tInt) (by decide)
+    have _hok2 := node_storeOK hprog (aid := aidH) hvH 2 (by decide) 8 (.int tInt) (by decide)
+    have _hok3 := node_storeOK hprog (aid := aidH) hvH 3 (by decide) 12 (.int tInt) (by decide)
+    have _hok4 := node_storeOK hprog (aid := aidH) hvH 4 (by decide) 16 pNode (by decide)
+    have _hok5 := node_storeOK hprog (aid := aidH) hvH 5 (by decide) 24 pNode (by decide)
+    have _hok6 := node_storeOK hprog (aid := aidH) hvH 6 (by decide) 32 pNode (by decide)
+    have _hok7 := node_storeOK hprog (aid := aidH) hvH 7 (by decide) 40 pNode (by decide)
+    have _hok8 := node_storeOK hprog (aid := aidH) hvH 8 (by decide) 48 pNode (by decide)
+    ihave H4 : WritablePointsTo amH (.planned tNode) (nodeFldPtr aidH tNode [] 4) pNode 1 (.unspecified pNode) $$ [H4]
+    · iapply node_unspec8_to_wpt_ptr hprog hvH 4 16 (by decide) (by decide) $$ H4
+    ihave H5 : WritablePointsTo amH (.planned tNode) (nodeFldPtr aidH tNode [] 5) pNode 1 (.unspecified pNode) $$ [H5]
+    · iapply node_unspec8_to_wpt_ptr hprog hvH 5 24 (by decide) (by decide) $$ H5
+    ihave H6 : WritablePointsTo amH (.planned tNode) (nodeFldPtr aidH tNode [] 6) pNode 1 (.unspecified pNode) $$ [H6]
+    · iapply node_unspec8_to_wpt_ptr hprog hvH 6 32 (by decide) (by decide) $$ H6
+    ihave H7 : WritablePointsTo amH (.planned tNode) (nodeFldPtr aidH tNode [] 7) pNode 1 (.unspecified pNode) $$ [H7]
+    · iapply node_unspec8_to_wpt_ptr hprog hvH 7 40 (by decide) (by decide) $$ H7
+    ihave H8 : WritablePointsTo amH (.planned tNode) (nodeFldPtr aidH tNode [] 8) pNode 1 (.unspecified pNode) $$ [H8]
+    · iapply node_unspec8_to_wpt_ptr hprog hvH 8 48 (by decide) (by decide) $$ H8
+    -- Blocks 10..2: initialize all 9 fields
+    c11_cfg; c11_store H0
+    c11_cfg; c11_store H1
+    c11_cfg; c11_store H2
+    c11_cfg; c11_store H3
+    c11_cfg; c11_store H4
+    c11_cfg; c11_store H5
+    c11_cfg; c11_store H6
+    c11_cfg; c11_store H7
+    c11_cfg; c11_store H8
+    -- Block 1: return n;
+    c11_cfg; c11_eval; dsimp only [a1]; c11_return; c11_val
+    let x : NodeEntry := ⟨aidH, amH, id, 1, 0, 0, .null, .null⟩
+    iapply HΦ
+    iright; iexists x
+    isplitr; · ipureintro; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    · unfold HeapNode NodeFields
+      isplitl [HmH]; · dsimp only [x, NodeEntry.ptr]; iexact HmH
+      isplitr; · ipureintro; exact ⟨hvH, hid, ir1, ir0, ir0⟩
+      · simp only [x, nodeFldPtr, List.nil_append, pNode, Examples.Common.qNone, tNode] at *
+        iframe H0 H1 H2 H3 H4 H5 H6 H7 H8
 
 -- -------------------------------------------------------------------------
 -- Spec 5: `attach_last(struct Node *parent, struct Node *n)`
@@ -2074,300 +1407,136 @@ theorem attach_last_spec (hprog : G.prog = sceneMemSafetyProg)
         @ Stuckness.NotStuck; ⊤ {{ Φ }} := by
   intro first' Φ
   let pPar := nodePtr aidPar rootPar pathPar
-  have hszP8 : C11.sizeof G.prog.tagEnv pNode = 8 := by rw [hprog]; exact pNode_sizeof
-  have hencPar : C11.encodeObj G.prog.tagEnv pNode (.specified (.ptr pPar)) = some (C11.encodePtr pPar) :=
-    encodeObj_ptr_ok G.prog.tagEnv tNode pPar
-  have hencZ : C11.encodeObj G.prog.tagEnv pNode (.specified (.ptr z.ptr)) = some (C11.encodePtr z.ptr) :=
-    encodeObj_ptr_ok G.prog.tagEnv tNode z.ptr
-  have hlenP : ∀ p, (C11.encodePtr p).length = 8 := C11.encodePtr_length
-  have hrepP : ∀ p, C11.Represents G.prog.tagEnv pNode (C11.encodePtr p) (.specified (.ptr p)) :=
-    fun p => Examples.Common.represents_ptr_ok G.prog.tagEnv tNode p hszP8
   unfold HeapNode NodeFields
   iintro ⟨%⟨hvP, hidP, hrefsP, hstP, hactP⟩, HP0, HP1, HP2, HP3, HP4, HP5, HP6, HP7, HP8⟩
     Hseg ⟨HmZ, %⟨hvZ, hidZ, hrefsZ, hstZ, hactZ⟩, HZ0, HZ1, HZ2, HZ3, HZ4, HZ5, HZ6, HZ7, HZ8⟩ HΦ
   have hneP0 : (encodeInt tInt idP).length > 0 := by rw [encodeInt_length]; decide
   have hneZ0 : (encodeInt tInt z.id).length > 0 := by rw [encodeInt_length]; decide
-  iapply C11.IrisLogic.wp_bindParams_cons_var 4 7 pNode (.ofPtr pPar) (.specified (.ptr pPar))
-    [(8, pNode, .ofPtr z.ptr)] [] 8 [] [] (C11.encodePtr pPar) rfl (by omega) hencPar (by rw [hlenP]; omega) (hrepP pPar)
-  iintro !> %sl1 %⟨hd1, ht1, _hro1⟩ Hvar1
-  iapply C11.IrisLogic.wp_bindParams_cons_var 4 8 pNode (.ofPtr z.ptr) (.specified (.ptr z.ptr))
-    [] [(7, sl1.aid)] 8 [] [] (C11.encodePtr z.ptr) rfl (by omega) hencZ (by rw [hlenP]; omega) (hrepP z.ptr)
-  iintro !> %sl2 %⟨hd2, ht2, _hro2⟩ Hvar2
-  iapply wp_bindParams_nil_any 4 [(8, sl2.aid), (7, sl1.aid)] 8 [] []
-  iintro !>
-  let a0 : Activation := ⟨some 4, [], [(8, sl2.aid), (7, sl1.aid)]⟩
-  have hfn0 : a0.fn.bind (C11.lookupFunById G.prog) = some attachLastFun := by rw [hprog]; rfl
-  iapply wp_transfer_enter a0 8 7 attachLastFun attachLastFun.blocks[8] attachLastFun.scopes[0] [] hfn0 rfl rfl rfl rfl
-  iintro !>
-  simp only [attachLastFun, sceneMemSafetyProg_fn_attach_last, List.getElem_cons_zero, qNone_eq]
-  iapply C11.IrisLogic.wp_enterScope_cons_raw a0 7 9 pNode [] [] (.block 8) [] (by omega)
-  iintro !> %slPr %⟨hdPr, htPr, _hroPr⟩ HrawPr
-  c11_cfg
-  let a1 : Activation := ⟨some 4, [⟨7, [(9, slPr.aid)]⟩], [(8, sl2.aid), (7, sl1.aid)]⟩
+  c11_enter_fn [Hvar1, Hvar2] [HrawPr]
+  rename_i aid_7 aid_8 aid_9
+  let sl1 : C11.IrisLogic.Slot := ⟨7, aid_7, pNode, false⟩
+  let sl2 : C11.IrisLogic.Slot := ⟨8, aid_8, pNode, false⟩
+  let slPr : C11.IrisLogic.Slot := ⟨9, aid_9, pNode, false⟩
+  let a1 : Activation := ⟨some 4, [⟨7, [(9, aid_9)]⟩], [(8, aid_8), (7, aid_7)]⟩
   have hfn1 : a1.fn.bind (C11.lookupFunById G.prog) = some attachLastFun := by rw [hprog]; rfl
-  have hload1 : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1 (tLdN 7) (.ofPtr pPar)
-      (C11.IrisLogic.Var sl1 (.specified (.ptr pPar))) := by
-    simpa only [hd1] using C11.IrisLogic.roEval_load_var_ptr a1 sl1 qNone tNode pPar
-      attachLastFun ht1 hfn1 (by rw [hd1]; rfl) (by rw [hd1]; rfl)
-  have hload2 : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1 (tLdN 8) (.ofPtr z.ptr)
-      (C11.IrisLogic.Var sl2 (.specified (.ptr z.ptr))) := by
-    simpa only [hd2] using C11.IrisLogic.roEval_load_var_ptr a1 sl2 qNone tNode z.ptr
-      attachLastFun ht2 hfn1 (by rw [hd2]; rfl) (by rw [hd2]; rfl)
-  -- Block 8: struct Node *prev = parent->last_child;
-  simp only [qNone_eq]
-  iapply wp_expr_ro a1 _ [.stmt a1 (.initDecl 9 7)]
-  icases wpt_split $$ HP6 with ⟨%hroP6, HpP6⟩
-  rw [show "last_child" = nodeFldName 6 from rfl]
-  iapply load_node_fld_ptr_ro hprog (did := 7) hvP 6 (by decide) last 0 (encodeInt tInt idP) hneP0 hload1
-    $$ Hvar1 HP0 HpP6
-  iintro Hvar1 HP0 HpP6
-  ihave HP6 : WritablePointsTo amPar Epar (nodeFldPtr aidPar rootPar pathPar 6) pNode 1 (.specified (.ptr last)) $$ [HpP6]
-  · unfold WritablePointsTo; isplitr; · ipureintro; exact hroP6
-    · iexact HpP6
-  dsimp only [finish, Val.ofPtr]
-  have hresPr := C11.IrisLogic.wp_resume_initDecl_var (s := Stuckness.NotStuck) (E := ⊤) (Φ := Φ) a1 slPr 7 attachLastFun
-    (.specified (.ptr last)) (C11.encodePtr last) []
-    hfn1 (by rw [hdPr]; rfl) (by rw [hdPr, htPr]; rfl)
-    (by rw [htPr]; exact encodeObj_ptr_ok G.prog.tagEnv tNode last)
-    (by rw [htPr, hlenP]; omega) (by rw [htPr]; exact hrepP last)
-  rw [hdPr] at hresPr
-  iapply hresPr $$ HrawPr
-  iintro !> HvarPr
-  have hloadPr : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1 (tLdN 9) (.ofPtr last)
-      (C11.IrisLogic.Var slPr (.specified (.ptr last))) := by
-    simpa only [hdPr] using C11.IrisLogic.roEval_load_var_ptr a1 slPr qNone tNode last
-      attachLastFun htPr hfn1 (by rw [hdPr]; rfl) (by rw [hdPr]; rfl)
-  -- Block 7: n->parent = parent;
-  c11_cfg
-  rw [show "parent" = nodeFldName 4 from rfl]
-  dsimp only [NodeEntry.ptr] at *
-  simp only [qNone_eq]
-  iapply store_local_node_ptr hprog (did := 8) hvZ 4 16 .null pPar (by decide) (by decide)
-    0 (encodeInt tInt z.id) hneZ0 (tLdN 7) _ hload2
-    $$ Hvar2 HZ0 Hvar1 HZ4 [] [HP0 HP1 HP2 HP3 HP4 HP5 HP6 HP7 HP8 Hseg HmZ HZ1 HZ2 HZ3 HZ5 HZ6 HZ7 HZ8 HvarPr HΦ]
-  · iapply hload1
-  · iintro Hvar2 HZ0 Hvar1 HZ4
-    dsimp only [finish]; c11_cfg
-    -- Block 6: n->next = NULL;
-    rw [show "next" = nodeFldName 8 from rfl]
+  have _hmsZ4 := node_valid_memberShift hprog (aid := z.aid) hvZ 4 (by decide)
+  rw [show nodeFldName 4 = "parent" from rfl] at _hmsZ4
+  have _hmsZ7 := node_valid_memberShift hprog (aid := z.aid) hvZ 7 (by decide)
+  rw [show nodeFldName 7 = "previous" from rfl] at _hmsZ7
+  have _hmsZ8 := node_valid_memberShift hprog (aid := z.aid) hvZ 8 (by decide)
+  rw [show nodeFldName 8 = "next" from rfl] at _hmsZ8
+  have _hokZ4 := node_storeOK hprog (aid := z.aid) hvZ 4 (by decide) 16 pNode (by decide)
+  have _hokZ7 := node_storeOK hprog (aid := z.aid) hvZ 7 (by decide) 40 pNode (by decide)
+  have _hokZ8 := node_storeOK hprog (aid := z.aid) hvZ 8 (by decide) 48 pNode (by decide)
+  dsimp only [nodePtr, nodeFldPtr] at _hmsZ4 _hmsZ7 _hmsZ8 _hokZ4 _hokZ7 _hokZ8
+  have hvP' := hvP
+  let Rnil : IProp GF :=
+    iprop(Slice aidPar 0 1 amPar Epar (encodeInt tInt idP) ∗
+          WritablePointsTo amPar Epar (nodeFldPtr aidPar rootPar pathPar 5) pNode 1 (.specified (.ptr .null)) ∗
+          WritablePointsTo amPar Epar (nodeFldPtr aidPar rootPar pathPar 6) pNode 1 (.specified (.ptr .null)))
+  rcases hvP with ⟨rfl, rfl, rfl, horigP, hdurP, hszP, halP, hroP⟩ | ⟨rfl, rfl, rfl, horigP, hdurP, hszP, halP, hroP⟩
+  all_goals (
+    have _hokP5 := node_storeOK hprog (aid := aidPar) hvP' 5 (by decide) 24 pNode (by decide)
+    have _hokP6 := node_storeOK hprog (aid := aidPar) hvP' 6 (by decide) 32 pNode (by decide)
+    dsimp only [nodePtr, nodeFldPtr, List.nil_append, List.cons_append] at _hokP5 _hokP6
+    dsimp only [NodeEntry.ptr] at *
+    -- Block 8: struct Node *prev = parent->last_child;
     simp only [qNone_eq]
-    iapply store_local_node_ptr hprog (did := 8) hvZ 8 48 .null .null (by decide) (by decide)
-      0 (encodeInt tInt z.id) hneZ0 tNullN iprop(True) hload2
-      $$ Hvar2 HZ0 [] HZ8 [] [HP0 HP1 HP2 HP3 HP4 HP5 HP6 HP7 HP8 Hseg HmZ HZ1 HZ2 HZ3 HZ4 HZ5 HZ6 HZ7 HvarPr Hvar1 HΦ]
-    · itrivial
-    · iintro _; dsimp only [tNullN]; iapply wpΔ_val_ro; isplitr; · ipureintro; rfl
-      · itrivial
-    · iintro Hvar2 HZ0 _ HZ8
-      dsimp only [finish]; c11_cfg
-      -- Block 5: n->previous = prev;
-      rw [show "previous" = nodeFldName 7 from rfl]
+    c11_eval
+    c11_init as HvarPr
+    -- Block 7: n->parent = parent;
+    c11_cfg; simp only [qNone_eq]; c11_store HZ4
+    -- Block 6: n->next = NULL;
+    c11_cfg; simp only [qNone_eq]; c11_store HZ8
+    -- Block 5: n->previous = prev;
+    c11_cfg; simp only [qNone_eq]; c11_store HZ7
+    -- Block 4: if (prev != NULL) prev->next = n; else parent->first_child = n;
+    c11_cfg
+    rcases List.eq_nil_or_concat xs with rfl | ⟨xs', w, hxs⟩
+    · -- Empty list: `first = .null ∧ last = .null`
+      simp only [DLLSeg, List.nil_append]
+      icases Hseg with %⟨hf_eq, hl_eq⟩
+      subst hf_eq hl_eq
       simp only [qNone_eq]
-      iapply store_local_node_ptr hprog (did := 8) hvZ 7 40 .null last (by decide) (by decide)
-        0 (encodeInt tInt z.id) hneZ0 (tLdN 9) _ hload2
-        $$ Hvar2 HZ0 HvarPr HZ7 [] [HP0 HP1 HP2 HP3 HP4 HP5 HP6 HP7 HP8 Hseg HmZ HZ1 HZ2 HZ3 HZ4 HZ5 HZ6 HZ8 Hvar1 HΦ]
-      · iapply hloadPr
-      · iintro Hvar2 HZ0 HvarPr HZ7
-        dsimp only [finish]; c11_cfg
-        -- Block 4: if (prev != NULL) prev->next = n; else parent->first_child = n;
-        rcases List.eq_nil_or_concat xs with rfl | ⟨xs', w, hxs⟩
-        · -- Empty list: `first = .null ∧ last = .null`
-          simp only [DLLSeg, List.nil_append]
-          icases Hseg with %⟨hf_eq, hl_eq⟩
-          subst hf_eq hl_eq
-          iapply wp_expr_ro a1 _ [.stmt a1 (.branch 2 3)]
-          iapply C11.IrisLogic.wpΔ_step_det_pure rfl (by intro r h; cases h) (fun _ _ _ => rfl)
-          iintro !>
-          have hb := C11.IrisLogic.wpΔ_bind_frame (GF := GF) (E := ⊤) (δ := C11.Bound.readOnly)
-            (Φ := fun v => iprop(WP (finish v [.stmt a1 (.branch 2 3)]) @ Stuckness.NotStuck; ⊤ {{ Φ }}))
-            (.expr a1 (.ptrCmpJoin .ne)) (ExecExpr.unseqInit (.expr a1 (tLdN 9) []) (.expr a1 (.convPtr tNode tNullN) []) [])
-          dsimp only [plug, ExecExpr.unseqInit, List.nil_append, tNullN] at hb ⊢
-          simp only [qNone_eq]
-          iapply hb
-          have hu := wp_unseq (GF := GF) (E := ⊤) (δ1 := C11.Bound.readOnly) (δ2 := C11.Bound.readOnly)
-            (e1 := .expr a1 (tLdN 9) []) (e2 := .expr a1 (.convPtr tNode tNullN) [])
-            (Φ1 := fun v => iprop(⌜v = .ofPtr .null⌝ ∗ C11.IrisLogic.Var slPr (.specified (.ptr .null))))
-            (Φ2 := fun v => iprop(⌜v = .ofPtr .null⌝))
-            (Ψ := fun v => iprop(C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly ⊤
-              (ExecExpr.resume (.expr a1 (.ptrCmpJoin .ne)) v [])
-              (fun v => iprop(WP (finish v [.stmt a1 (.branch 2 3)]) @ Stuckness.NotStuck; ⊤ {{ Φ }}))))
-            boundIndep_readOnly (by simp [C11.hasActiveCall])
-          rw [bound_readOnly_union] at hu
-          dsimp only [ExecExpr.unseqInit] at hu
-          iapply hu $$ [HvarPr] [] [HP0 HP1 HP2 HP3 HP4 HP5 HP6 HP7 HP8 HmZ HZ0 HZ1 HZ2 HZ3 HZ4 HZ5 HZ6 HZ7 HZ8 Hvar1 Hvar2 HΦ]
-          · iapply hloadPr $$ HvarPr
-          · dsimp only [tNullN]; iapply wpΔ_convNull_ro; ipureintro; rfl
-          · iintro %v1 %v2 ⟨%hv1, HvarPr⟩ %hv2; subst hv1 hv2
-            iapply C11.IrisLogic.wpΔ_step_det_pure rfl (by intro r h; cases h) (fun σ _ _ => by
-              simp [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, C11.ptrCmp, finish]; rfl)
-            iintro !>; iapply C11.IrisLogic.wpΔ_val; dsimp only [finish]
-            simp only [Bool.true_eq_false, ↓reduceIte]
-            iapply wp_resume_branch_false a1 2 3 (.ofInt tInt 0) [] (fun _ => rfl); iintro !>
-            -- Block 3: parent->first_child = n; (inside empty scope 9)
-            let a1e : Activation := { a1 with scopes := ⟨9, []⟩ :: a1.scopes }
-            have hfn1e : a1e.fn.bind (C11.lookupFunById G.prog) = some attachLastFun := hfn1
-            have hload1e : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1e (tLdN 7) (.ofPtr pPar)
-                (C11.IrisLogic.Var sl1 (.specified (.ptr pPar))) := by
-              simpa only [hd1] using C11.IrisLogic.roEval_load_var_ptr a1e sl1 qNone tNode pPar
-                attachLastFun ht1 hfn1e (by rw [hd1]; rfl) (by rw [hd1]; rfl)
-            have hload2e : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1e (tLdN 8) (.ofPtr (nodePtr z.aid tNode []))
-                (C11.IrisLogic.Var sl2 (.specified (.ptr (nodePtr z.aid tNode [])))) := by
-              simpa only [hd2] using C11.IrisLogic.roEval_load_var_ptr a1e sl2 qNone tNode (nodePtr z.aid tNode [])
-                attachLastFun ht2 hfn1e (by rw [hd2]; rfl) (by rw [hd2]; rfl)
-            iapply wp_transfer_enter_empty a1 3 9 attachLastFun attachLastFun.blocks[3] attachLastFun.scopes[2] [] hfn1 rfl rfl rfl rfl rfl
-            iintro !> !>
-            c11_cfg
-            rw [show "first_child" = nodeFldName 5 from rfl]
-            simp only [qNone_eq]
-            iapply store_local_node_ptr hprog (did := 7) hvP 5 24 .null (nodePtr z.aid tNode []) (by decide) (by decide)
-              0 (encodeInt tInt idP) hneP0 (tLdN 8) _ hload1e
-              $$ Hvar1 HP0 Hvar2 HP5 [] [HP1 HP2 HP3 HP4 HP6 HP7 HP8 HmZ HZ0 HZ1 HZ2 HZ3 HZ4 HZ5 HZ6 HZ7 HZ8 HvarPr HΦ]
-            · iapply hload2e
-            · iintro Hvar1 HP0 Hvar2 HP5
-              dsimp only [finish]; c11_cfg
-              iapply wp_transfer_pop_empty a1e 9 [⟨7, [(9, slPr.aid)]⟩] (.block 1) [] attachLastFun [7] hfn1e rfl rfl (by simp [a1e, a1, C11.Activation.scopePath, C11.commonPrefixLen]); iintro !>
-              -- Block 1: parent->last_child = n;
-              c11_cfg
-              rw [show "last_child" = nodeFldName 6 from rfl]
-              simp only [qNone_eq]
-              iapply store_local_node_ptr hprog (did := 7) hvP 6 32 .null (nodePtr z.aid tNode []) (by decide) (by decide)
-                0 (encodeInt tInt idP) hneP0 (tLdN 8) _ hload1
-                $$ Hvar1 HP0 Hvar2 HP6 [] [HP1 HP2 HP3 HP4 HP5 HP7 HP8 HmZ HZ0 HZ1 HZ2 HZ3 HZ4 HZ5 HZ6 HZ7 HZ8 HvarPr HΦ]
-              · iapply hload2
-              · iintro Hvar1 HP0 Hvar2 HP6
-                dsimp only [finish]; c11_cfg
-                iapply C11.IrisLogic.wp_transfer_pop_var a1 7 slPr [] [] (.block 0) [] attachLastFun []
-                  (.specified (.ptr .null)) hfn1 (by simp [a1, hdPr]) rfl (Nat.zero_lt_one) $$ HvarPr; iintro !>
-                iapply wp_transfer_pop_empty ⟨some 4, [⟨7, []⟩], [(8, sl2.aid), (7, sl1.aid)]⟩ 7 [] (.block 0) [] attachLastFun [] hfn1 rfl rfl (Nat.zero_lt_one); iintro !>
-                c11_cfg
-                iapply C11.IrisLogic.wp_transfer_ret_var a0 sl2 [(7, sl1.aid)] .unit [] attachLastFun
-                  (.specified (.ptr (nodePtr z.aid tNode []))) hfn0 rfl (by simp [a0, hd2]) $$ Hvar2; iintro !>
-                iapply C11.IrisLogic.wp_transfer_ret_var ⟨some 4, [], [(7, sl1.aid)]⟩ sl1 [] .unit [] attachLastFun
-                  (.specified (.ptr pPar)) hfn0 rfl (by simp [hd1]) $$ Hvar1; iintro !>
-                c11_cfg
-                c11_val
-                iapply HΦ $$ [HP0 HP1 HP2 HP3 HP4 HP5 HP6 HP7 HP8]
-                · rw [show first' = nodePtr z.aid tNode [] from rfl]
-                  isplitr; · ipureintro; exact ⟨hvP, hidP, hrefsP, hstP, hactP⟩
-                  · iframe HP0 HP1 HP2 HP3 HP4 HP5 HP6 HP7 HP8
-                · rw [show first' = nodePtr z.aid tNode [] from rfl]
-                  isplitr; · ipureintro; rfl
-                  · iexists .null
-                    isplitl [HmZ HZ0 HZ1 HZ2 HZ3 HZ4 HZ5 HZ6 HZ7 HZ8]
-                    · unfold HeapNode NodeFields
-                      isplitl [HmZ]; · dsimp only [NodeEntry.ptr]; iexact HmZ
-                      isplitr; · ipureintro; exact ⟨hvZ, hidZ, hrefsZ, hstZ, hactZ⟩
-                      · iframe HZ0 HZ1 HZ2 HZ3 HZ4 HZ5 HZ6 HZ7 HZ8
-                    · ipureintro; exact ⟨rfl, rfl⟩
-        · -- Nonempty list `xs' ++ [w]`: split tail `w`, update `w->next = n`, update `parent->last_child = n`
-          rw [List.concat_eq_append] at hxs
-          subst hxs
-          icases (DLLSeg_split_last pPar .null first last .null xs' w) $$ Hseg with ⟨%prevW, Hinit, %hlast_eq, HW⟩
-          subst hlast_eq
-          icases HeapNode_elim $$ HW with ⟨HmW, %⟨hvW, hidW, hrefsW, hstW, hactW⟩, HW0, HW1, HW2, HW3, HW4, HW5, HW6, HW7, HW8⟩
-          have hneW0 : (encodeInt tInt w.id).length > 0 := by rw [encodeInt_length]; decide
-          have hne_empty : (xs' ++ [w]).isEmpty = false := by cases xs' <;> rfl
-          have hf_eq' : first' = first := by simp only [first', hne_empty, Bool.false_eq_true, ↓reduceIte]
-          rw [hf_eq'] at *
-          iapply wp_expr_ro a1 _ [.stmt a1 (.branch 2 3)]
-          iapply C11.IrisLogic.wpΔ_step_det_pure rfl (by intro r h; cases h) (fun _ _ _ => rfl); iintro !>
-          have hb := C11.IrisLogic.wpΔ_bind_frame (GF := GF) (E := ⊤) (δ := C11.Bound.readOnly)
-            (Φ := fun v => iprop(WP (finish v [.stmt a1 (.branch 2 3)]) @ Stuckness.NotStuck; ⊤ {{ Φ }}))
-            (.expr a1 (.ptrCmpJoin .ne)) (ExecExpr.unseqInit (.expr a1 (tLdN 9) []) (.expr a1 (.convPtr tNode tNullN) []) [])
-          dsimp only [plug, ExecExpr.unseqInit, List.nil_append, tNullN] at hb ⊢
-          simp only [qNone_eq]
-          iapply hb
-          have hu := wp_unseq (GF := GF) (E := ⊤) (δ1 := C11.Bound.readOnly) (δ2 := C11.Bound.readOnly)
-            (e1 := .expr a1 (tLdN 9) []) (e2 := .expr a1 (.convPtr tNode tNullN) [])
-            (Φ1 := fun v => iprop(⌜v = .ofPtr (nodePtr w.aid tNode [])⌝ ∗ C11.IrisLogic.Var slPr (.specified (.ptr (nodePtr w.aid tNode [])))))
-            (Φ2 := fun v => iprop(⌜v = .ofPtr .null⌝))
-            (Ψ := fun v => iprop(C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly ⊤
-              (ExecExpr.resume (.expr a1 (.ptrCmpJoin .ne)) v [])
-              (fun v => iprop(WP (finish v [.stmt a1 (.branch 2 3)]) @ Stuckness.NotStuck; ⊤ {{ Φ }}))))
-            boundIndep_readOnly (by simp [C11.hasActiveCall])
-          rw [bound_readOnly_union] at hu
-          dsimp only [ExecExpr.unseqInit] at hu
-          iapply hu $$ [HvarPr] [] [HP0 HP1 HP2 HP3 HP4 HP5 HP6 HP7 HP8 Hinit HmW HW0 HW1 HW2 HW3 HW4 HW5 HW6 HW7 HW8 HmZ HZ0 HZ1 HZ2 HZ3 HZ4 HZ5 HZ6 HZ7 HZ8 Hvar1 Hvar2 HΦ]
-          · dsimp only [NodeEntry.ptr] at *
-            iapply hloadPr $$ HvarPr
-          · dsimp only [tNullN]; iapply wpΔ_convNull_ro; ipureintro; rfl
-          · iintro %v1 %v2 ⟨%hv1, HvarPr⟩ %hv2; subst hv1 hv2
-            have hcmp1 := nodePtr_cmp_null hprog (aid := w.aid) hvW .ne (.inr rfl)
-            iapply C11.IrisLogic.wpΔ_step_det_slice hneW0 rfl (by intro r h; cases h) (fun σ hp _ hreq => by
-              have hc' := hcmp1 σ.mem hreq
-              simp [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr, hp, hc', finish]; rfl) $$ HW0
-            iintro !> HW0; iapply C11.IrisLogic.wpΔ_val; dsimp only [finish]
-            iapply wp_resume_branch_true a1 2 3 (.ofInt tInt 1) [] (fun _ => rfl); iintro !>
-            -- Block 2: prev->next = n; (inside empty scope 8)
-            let a1t : Activation := { a1 with scopes := ⟨8, []⟩ :: a1.scopes }
-            have hfn1t : a1t.fn.bind (C11.lookupFunById G.prog) = some attachLastFun := hfn1
-            have hloadPrt : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1t (tLdN 9) (.ofPtr (nodePtr w.aid tNode []))
-                (C11.IrisLogic.Var slPr (.specified (.ptr (nodePtr w.aid tNode [])))) := by
-              simpa only [hdPr] using C11.IrisLogic.roEval_load_var_ptr a1t slPr qNone tNode (nodePtr w.aid tNode [])
-                attachLastFun htPr hfn1t (by rw [hdPr]; rfl) (by rw [hdPr]; rfl)
-            have hload2t : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1t (tLdN 8) (.ofPtr (nodePtr z.aid tNode []))
-                (C11.IrisLogic.Var sl2 (.specified (.ptr (nodePtr z.aid tNode [])))) := by
-              simpa only [hd2] using C11.IrisLogic.roEval_load_var_ptr a1t sl2 qNone tNode (nodePtr z.aid tNode [])
-                attachLastFun ht2 hfn1t (by rw [hd2]; rfl) (by rw [hd2]; rfl)
-            iapply wp_transfer_enter_empty a1 2 8 attachLastFun attachLastFun.blocks[2] attachLastFun.scopes[1] [] hfn1 rfl rfl rfl rfl rfl
-            iintro !> !>
-            c11_cfg
-            rw [show "next" = nodeFldName 8 from rfl]
-            simp only [qNone_eq]
-            iapply store_local_node_ptr hprog (did := 9) hvW 8 48 .null (nodePtr z.aid tNode []) (by decide) (by decide)
-              0 (encodeInt tInt w.id) hneW0 (tLdN 8) _ hloadPrt
-              $$ HvarPr HW0 Hvar2 HW8 [] [HP0 HP1 HP2 HP3 HP4 HP5 HP6 HP7 HP8 Hinit HmW HW1 HW2 HW3 HW4 HW5 HW6 HW7 HmZ HZ0 HZ1 HZ2 HZ3 HZ4 HZ5 HZ6 HZ7 HZ8 Hvar1 HΦ]
-            · iapply hload2t
-            · iintro HvarPr HW0 Hvar2 HW8
-              dsimp only [finish]; c11_cfg
-              iapply wp_transfer_pop_empty a1t 8 [⟨7, [(9, slPr.aid)]⟩] (.block 1) [] attachLastFun [7] hfn1t rfl rfl (by simp [a1t, a1, C11.Activation.scopePath, C11.commonPrefixLen]); iintro !>
-              -- Block 1: parent->last_child = n;
-              c11_cfg
-              rw [show "last_child" = nodeFldName 6 from rfl]
-              dsimp only [NodeEntry.ptr] at *
-              simp only [qNone_eq]
-              iapply store_local_node_ptr hprog (did := 7) hvP 6 32 (nodePtr w.aid tNode []) (nodePtr z.aid tNode []) (by decide) (by decide)
-                0 (encodeInt tInt idP) hneP0 (tLdN 8)
-                (C11.IrisLogic.Var sl2 (.specified (.ptr (nodePtr z.aid tNode [])))) hload1
-                $$ Hvar1 HP0 Hvar2 HP6 [] [HP1 HP2 HP3 HP4 HP5 HP7 HP8 Hinit HmW HW0 HW1 HW2 HW3 HW4 HW5 HW6 HW7 HW8 HmZ HZ0 HZ1 HZ2 HZ3 HZ4 HZ5 HZ6 HZ7 HZ8 HvarPr HΦ]
-              · iapply hload2
-              · iintro Hvar1 HP0 Hvar2 HP6
-                dsimp only [finish]; c11_cfg
-                iapply C11.IrisLogic.wp_transfer_pop_var a1 7 slPr [] [] (.block 0) [] attachLastFun []
-                  (.specified (.ptr (nodePtr w.aid tNode []))) hfn1 (by simp [a1, hdPr]) rfl (Nat.zero_lt_one) $$ HvarPr; iintro !>
-                iapply wp_transfer_pop_empty ⟨some 4, [⟨7, []⟩], [(8, sl2.aid), (7, sl1.aid)]⟩ 7 [] (.block 0) [] attachLastFun [] hfn1 rfl rfl (Nat.zero_lt_one); iintro !>
-                c11_cfg
-                iapply C11.IrisLogic.wp_transfer_ret_var a0 sl2 [(7, sl1.aid)] .unit [] attachLastFun
-                  (.specified (.ptr (nodePtr z.aid tNode []))) hfn0 rfl (by simp [a0, hd2]) $$ Hvar2; iintro !>
-                iapply C11.IrisLogic.wp_transfer_ret_var ⟨some 4, [], [(7, sl1.aid)]⟩ sl1 [] .unit [] attachLastFun
-                  (.specified (.ptr pPar)) hfn0 rfl (by simp [hd1]) $$ Hvar1; iintro !>
-                c11_cfg
-                c11_val
-                iapply HΦ $$ [HP0 HP1 HP2 HP3 HP4 HP5 HP6 HP7 HP8]
-                · isplitr; · ipureintro; exact ⟨hvP, hidP, hrefsP, hstP, hactP⟩
-                  · iframe HP0 HP1 HP2 HP3 HP4 HP5 HP6 HP7 HP8
-                · ihave Hmid : DLLSeg pPar .null first (nodePtr w.aid tNode []) (nodePtr z.aid tNode []) (xs' ++ [w])
-                      $$ [Hinit HmW HW0 HW1 HW2 HW3 HW4 HW5 HW6 HW7 HW8]
-                  · have hj1 := DLLSeg_join_last (GF := GF) pPar .null first prevW (nodePtr z.aid tNode []) xs' w
-                    dsimp only [NodeEntry.ptr] at hj1
-                    iapply hj1
-                    isplitl [Hinit]
-                    · iexact Hinit
-                    · unfold HeapNode NodeFields
-                      dsimp only [NodeEntry.ptr]
-                      iframe HmW
-                      isplitr; · ipureintro; exact ⟨hvW, hidW, hrefsW, hstW, hactW⟩
-                      · iframe HW0 HW1 HW2 HW3 HW4 HW5 HW6 HW7 HW8
-                  have hj2 := DLLSeg_join_last (GF := GF) (nodePtr aidPar rootPar pathPar) .null first (nodePtr w.aid tNode []) .null (xs' ++ [w]) z
-                  dsimp only [NodeEntry.ptr] at hj2
-                  rw [show xs' ++ [w, z] = xs' ++ [w] ++ [z] by simp]
-                  iapply hj2
-                  isplitl [Hmid]
-                  · iexact Hmid
-                  · unfold HeapNode NodeFields
-                    dsimp only [NodeEntry.ptr]
-                    iframe HmZ
-                    isplitr; · ipureintro; exact ⟨hvZ, hidZ, hrefsZ, hstZ, hactZ⟩
-                    · iframe HZ0 HZ1 HZ2 HZ3 HZ4 HZ5 HZ6 HZ7 HZ8
+      c11_eval
+      iapply wp_resume_branch_false a1 2 3 (.ofInt tInt 0) [] (fun _ => rfl); iintro !>
+      -- Block 3: parent->first_child = n; (inside empty scope 9)
+      iapply wp_transfer_enter_empty a1 3 9 attachLastFun attachLastFun.blocks[3] attachLastFun.scopes[2] [] hfn1 rfl rfl rfl rfl rfl
+      iintro !> !>
+      c11_cfg; simp only [qNone_eq]; c11_store HP5
+      -- Block 1: parent->last_child = n;
+      c11_cfg
+      iapply wp_transfer_pop_empty ⟨some 4, [⟨9, []⟩, ⟨7, [(9, aid_9)]⟩], [(8, aid_8), (7, aid_7)]⟩ 9 [⟨7, [(9, aid_9)]⟩] (.block 1) [] attachLastFun [7] hfn1 rfl rfl (by simp [C11.Activation.scopePath, C11.commonPrefixLen]); iintro !>
+      c11_cfg; simp only [qNone_eq]; c11_store HP6
+      c11_cfg; c11_pop_scope; c11_cfg; c11_return; c11_val
+      iapply HΦ $$ [HP0 HP1 HP2 HP3 HP4 HP5 HP6 HP7 HP8]
+      · rw [show first' = nodePtr z.aid tNode [] from rfl]
+        isplitr; · ipureintro; exact ⟨hvP', hidP, hrefsP, hstP, hactP⟩
+        · simp only [nodeFldPtr, List.append_eq, List.nil_append, List.cons_append, pNode, Examples.Common.qNone, tNode, tScene] at *
+          iframe HP0 HP1 HP2 HP3 HP4 HP5 HP6 HP7 HP8
+      · rw [show first' = nodePtr z.aid tNode [] from rfl]
+        isplitr; · ipureintro; rfl
+        · iexists .null
+          isplitl [HmZ HZ0 HZ1 HZ2 HZ3 HZ4 HZ5 HZ6 HZ7 HZ8]
+          · unfold HeapNode NodeFields
+            isplitl [HmZ]; · dsimp only [NodeEntry.ptr]; iexact HmZ
+            isplitr; · ipureintro; exact ⟨hvZ, hidZ, hrefsZ, hstZ, hactZ⟩
+            · simp only [nodeFldPtr, List.nil_append, pNode, Examples.Common.qNone, tNode] at *
+              iframe HZ0 HZ1 HZ2 HZ3 HZ4 HZ5 HZ6 HZ7 HZ8
+          · ipureintro; exact ⟨rfl, rfl⟩
+    · -- Nonempty list `xs' ++ [w]`: split tail `w`, update `w->next = n`, update `parent->last_child = n`
+      rw [List.concat_eq_append] at hxs
+      subst hxs
+      icases (DLLSeg_split_last pPar .null first last .null xs' w) $$ Hseg with ⟨%prevW, Hinit, %hlast_eq, HW⟩
+      subst hlast_eq
+      icases HeapNode_elim $$ HW with ⟨HmW, %⟨hvW, hidW, hrefsW, hstW, hactW⟩, HW0, HW1, HW2, HW3, HW4, HW5, HW6, HW7, HW8⟩
+      have hne_empty : (xs' ++ [w]).isEmpty = false := by cases xs' <;> rfl
+      have hf_eq' : first' = first := by simp only [first', hne_empty, Bool.false_eq_true, ↓reduceIte]
+      rw [hf_eq'] at *
+      have _hokW8 := node_storeOK hprog (aid := w.aid) hvW 8 (by decide) 48 pNode (by decide)
+      dsimp only [nodePtr, nodeFldPtr] at _hokW8
+      dsimp only [NodeEntry.ptr] at *
+      simp only [qNone_eq]
+      c11_eval
+      iapply wp_resume_branch_true a1 2 3 (.ofInt tInt 1) [] (fun _ => rfl); iintro !>
+      -- Block 2: prev->next = n; (inside empty scope 8)
+      iapply wp_transfer_enter_empty a1 2 8 attachLastFun attachLastFun.blocks[2] attachLastFun.scopes[1] [] hfn1 rfl rfl rfl rfl rfl
+      iintro !> !>
+      c11_cfg; simp only [qNone_eq]; c11_store HW8
+      -- Block 1: parent->last_child = n;
+      c11_cfg
+      iapply wp_transfer_pop_empty ⟨some 4, [⟨8, []⟩, ⟨7, [(9, aid_9)]⟩], [(8, aid_8), (7, aid_7)]⟩ 8 [⟨7, [(9, aid_9)]⟩] (.block 1) [] attachLastFun [7] hfn1 rfl rfl (by simp [C11.Activation.scopePath, C11.commonPrefixLen]); iintro !>
+      c11_cfg; simp only [qNone_eq]; c11_store HP6
+      c11_cfg; c11_pop_scope; c11_cfg; c11_return; c11_val
+      iapply HΦ $$ [HP0 HP1 HP2 HP3 HP4 HP5 HP6 HP7 HP8]
+      · isplitr; · ipureintro; exact ⟨hvP', hidP, hrefsP, hstP, hactP⟩
+        · simp only [nodeFldPtr, List.append_eq, List.nil_append, List.cons_append, pNode, Examples.Common.qNone, tNode, tScene] at *
+          iframe HP0 HP1 HP2 HP3 HP4 HP5 HP6 HP7 HP8
+      · ihave Hmid : DLLSeg pPar .null first (nodePtr w.aid tNode []) (nodePtr z.aid tNode []) (xs' ++ [w])
+            $$ [Hinit HmW HW0 HW1 HW2 HW3 HW4 HW5 HW6 HW7 HW8]
+        · have hj1 := DLLSeg_join_last (GF := GF) pPar .null first prevW (nodePtr z.aid tNode []) xs' w
+          dsimp only [NodeEntry.ptr] at hj1
+          iapply hj1
+          isplitl [Hinit]
+          · iexact Hinit
+          · unfold HeapNode NodeFields
+            dsimp only [NodeEntry.ptr]
+            iframe HmW
+            isplitr; · ipureintro; exact ⟨hvW, hidW, hrefsW, hstW, hactW⟩
+            · simp only [nodeFldPtr, List.nil_append, pNode, Examples.Common.qNone, tNode] at *
+              iframe HW0 HW1 HW2 HW3 HW4 HW5 HW6 HW7 HW8
+        have hj2 := DLLSeg_join_last (GF := GF) pPar .null first (nodePtr w.aid tNode []) .null (xs' ++ [w]) z
+        dsimp only [NodeEntry.ptr] at hj2
+        rw [show xs' ++ [w, z] = xs' ++ [w] ++ [z] by simp]
+        iapply hj2
+        isplitl [Hmid]
+        · iexact Hmid
+        · unfold HeapNode NodeFields
+          dsimp only [NodeEntry.ptr]
+          iframe HmZ
+          isplitr; · ipureintro; exact ⟨hvZ, hidZ, hrefsZ, hstZ, hactZ⟩
+          · simp only [nodeFldPtr, List.nil_append, pNode, Examples.Common.qNone, tNode] at *
+            iframe HZ0 HZ1 HZ2 HZ3 HZ4 HZ5 HZ6 HZ7 HZ8)
 
 -- -------------------------------------------------------------------------
 -- Spec 6: `detach(struct Node *n)` (head element of parent's child list)
@@ -2391,403 +1560,147 @@ theorem detach_head_spec (hprog : G.prog = sceneMemSafetyProg)
         @ Stuckness.NotStuck; ⊤ {{ Φ }} := by
   intro next' last' Φ
   let pPar := nodePtr aidPar rootPar pathPar
-  have hszP8 : C11.sizeof G.prog.tagEnv pNode = 8 := by rw [hprog]; exact pNode_sizeof
-  have hencX : C11.encodeObj G.prog.tagEnv pNode (.specified (.ptr x.ptr)) = some (C11.encodePtr x.ptr) :=
-    encodeObj_ptr_ok G.prog.tagEnv tNode x.ptr
-  have hlenP : ∀ p, (C11.encodePtr p).length = 8 := C11.encodePtr_length
-  have hrepP : ∀ p, C11.Represents G.prog.tagEnv pNode (C11.encodePtr p) (.specified (.ptr p)) :=
-    fun p => Examples.Common.represents_ptr_ok G.prog.tagEnv tNode p hszP8
   unfold DLLSeg HeapNode NodeFields
   iintro ⟨%⟨hvP, hidP, hrefsP, hstP, hactP⟩, HP0, HP1, HP2, HP3, HP4, HP5, HP6, HP7, HP8⟩
     ⟨_, %nxt, ⟨HmX, %⟨hvX, hidX, hrefsX, hstX, hactX⟩, HX0, HX1, HX2, HX3, HX4, HX5, HX6, HX7, HX8⟩, Hrest⟩ HΦ
   have hneP0 : (encodeInt tInt idP).length > 0 := by rw [encodeInt_length]; decide
   have hneX0 : (encodeInt tInt x.id).length > 0 := by rw [encodeInt_length]; decide
-  iapply C11.IrisLogic.wp_bindParams_cons_var 5 10 pNode (.ofPtr x.ptr) (.specified (.ptr x.ptr))
-    [] [] 14 [] [] (C11.encodePtr x.ptr) rfl (by omega) hencX (by rw [hlenP]; omega) (hrepP x.ptr)
-  iintro !> %slA %⟨hdA, htA, _hroA⟩ HvarA
-  iapply wp_bindParams_nil_any 5 [(10, slA.aid)] 14 [] []
-  iintro !>
-  let a0 : Activation := ⟨some 5, [], [(10, slA.aid)]⟩
-  have hfn0 : a0.fn.bind (C11.lookupFunById G.prog) = some detachFun := by rw [hprog]; rfl
-  iapply wp_transfer_enter a0 14 10 detachFun detachFun.blocks[14] detachFun.scopes[0] [] hfn0 rfl rfl rfl rfl
-  iintro !>
-  simp only [detachFun, sceneMemSafetyProg_fn_detach, List.getElem_cons_zero, qNone_eq]
-  iapply C11.IrisLogic.wp_enterScope_cons_raw a0 10 11 pNode [(12, pNode), (13, pNode)] [] (.block 14) [] (by omega)
-  iintro !> %sl1 %⟨hd1, ht1, _hro1⟩ Hraw1
-  iapply C11.IrisLogic.wp_enterScope_cons_raw a0 10 12 pNode [(13, pNode)] [(11, sl1.aid)] (.block 14) [] (by omega)
-  iintro !> %sl2 %⟨hd2, ht2, _hro2⟩ Hraw2
-  iapply C11.IrisLogic.wp_enterScope_cons_raw a0 10 13 pNode [] [(12, sl2.aid), (11, sl1.aid)] (.block 14) [] (by omega)
-  iintro !> %sl3 %⟨hd3, ht3, _hro3⟩ Hraw3
-  c11_cfg
-  let a1 : Activation := ⟨some 5, [⟨10, [(13, sl3.aid), (12, sl2.aid), (11, sl1.aid)]⟩], [(10, slA.aid)]⟩
+  c11_enter_fn [HvarA] [Hraw1, Hraw2, Hraw3]
+  rename_i aid_10 aid_11 aid_12 aid_13
+  let slA : C11.IrisLogic.Slot := ⟨10, aid_10, pNode, false⟩
+  let sl1 : C11.IrisLogic.Slot := ⟨11, aid_11, pNode, false⟩
+  let sl2 : C11.IrisLogic.Slot := ⟨12, aid_12, pNode, false⟩
+  let sl3 : C11.IrisLogic.Slot := ⟨13, aid_13, pNode, false⟩
+  let a1 : Activation := ⟨some 5, [⟨10, [(13, aid_13), (12, aid_12), (11, aid_11)]⟩], [(10, aid_10)]⟩
   have hfn1 : a1.fn.bind (C11.lookupFunById G.prog) = some detachFun := by rw [hprog]; rfl
-  have hloadA : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1 (tLdN 10) (.ofPtr x.ptr)
-      (C11.IrisLogic.Var slA (.specified (.ptr x.ptr))) := by
-    simpa only [hdA] using C11.IrisLogic.roEval_load_var_ptr a1 slA qNone tNode x.ptr
-      detachFun htA hfn1 (by rw [hdA]; rfl) (by rw [hdA]; rfl)
-  -- Block 14: parent = n->parent;
-  simp only [qNone_eq]
-  iapply wp_expr_ro a1 _ [.stmt a1 (.initDecl 11 13)]
-  icases wpt_split $$ HX4 with ⟨%hroX4, HpX4⟩
-  rw [show "parent" = nodeFldName 4 from rfl]
-  dsimp only [NodeEntry.ptr] at *
-  iapply load_node_fld_ptr_ro hprog (did := 10) hvX 4 (by decide) pPar 0 (encodeInt tInt x.id) hneX0 hloadA
-    $$ HvarA HX0 HpX4
-  iintro HvarA HX0 HpX4
-  ihave HX4 : WritablePointsTo x.am (.planned tNode) (nodeFldPtr x.aid tNode [] 4) pNode 1 (.specified (.ptr pPar)) $$ [HpX4]
-  · unfold WritablePointsTo; isplitr; · ipureintro; exact hroX4
-    · iexact HpX4
-  dsimp only [finish, Val.ofPtr]
-  have hres1 := C11.IrisLogic.wp_resume_initDecl_var (s := Stuckness.NotStuck) (E := ⊤) (Φ := Φ) a1 sl1 13 detachFun
-    (.specified (.ptr pPar)) (C11.encodePtr pPar) []
-    hfn1 (by rw [hd1]; rfl) (by rw [hd1, ht1]; rfl)
-    (by rw [ht1]; exact encodeObj_ptr_ok G.prog.tagEnv tNode pPar)
-    (by rw [ht1, hlenP]; omega) (by rw [ht1]; exact hrepP pPar)
-  rw [hd1] at hres1
-  iapply hres1 $$ Hraw1
-  iintro !> Hvar1
-  have hload1 : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1 (tLdN 11) (.ofPtr pPar)
-      (C11.IrisLogic.Var sl1 (.specified (.ptr pPar))) := by
-    simpa only [hd1] using C11.IrisLogic.roEval_load_var_ptr a1 sl1 qNone tNode pPar
-      detachFun ht1 hfn1 (by rw [hd1]; rfl) (by rw [hd1]; rfl)
-  -- Block 13: if (parent == NULL) return; -> false
-  c11_cfg
-  iapply wp_expr_ro a1 _ [.stmt a1 (.branch 12 11)]
-  iapply C11.IrisLogic.wpΔ_step_det_pure rfl (by intro r h; cases h) (fun _ _ _ => rfl); iintro !>
-  have hb13 := C11.IrisLogic.wpΔ_bind_frame (GF := GF) (E := ⊤) (δ := C11.Bound.readOnly)
-    (Φ := fun v => iprop(WP (finish v [.stmt a1 (.branch 12 11)]) @ Stuckness.NotStuck; ⊤ {{ Φ }}))
-    (.expr a1 (.ptrCmpJoin .eq)) (ExecExpr.unseqInit (.expr a1 (tLdN 11) []) (.expr a1 (.convPtr tNode tNullN) []) [])
-  dsimp only [plug, ExecExpr.unseqInit, List.nil_append] at hb13 ⊢
-  simp only [qNone_eq]
-  iapply hb13
-  have hu13 := wp_unseq (GF := GF) (E := ⊤) (δ1 := C11.Bound.readOnly) (δ2 := C11.Bound.readOnly)
-    (e1 := .expr a1 (tLdN 11) []) (e2 := .expr a1 (.convPtr tNode tNullN) [])
-    (Φ1 := fun v => iprop(⌜v = .ofPtr pPar⌝ ∗ C11.IrisLogic.Var sl1 (.specified (.ptr pPar))))
-    (Φ2 := fun v => iprop(⌜v = .ofPtr .null⌝))
-    (Ψ := fun v => iprop(C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly ⊤
-      (ExecExpr.resume (.expr a1 (.ptrCmpJoin .eq)) v [])
-      (fun v => iprop(WP (finish v [.stmt a1 (.branch 12 11)]) @ Stuckness.NotStuck; ⊤ {{ Φ }}))))
-    boundIndep_readOnly (by simp [C11.hasActiveCall])
-  rw [bound_readOnly_union] at hu13; dsimp only [ExecExpr.unseqInit] at hu13
-  iapply hu13 $$ [Hvar1] [] [HP0 HP1 HP2 HP3 HP4 HP5 HP6 HP7 HP8 HmX HX0 HX1 HX2 HX3 HX4 HX5 HX6 HX7 HX8 Hrest Hraw2 Hraw3 HvarA HΦ]
-  · iapply hload1 $$ Hvar1
-  · dsimp only [tNullN]; iapply wpΔ_convNull_ro; ipureintro; rfl
-  · iintro %v1 %v2 ⟨%hv1, Hvar1⟩ %hv2; subst hv1 hv2
-    have hcmpP0 := nodePtr_cmp_null hprog (aid := aidPar) hvP .eq (.inl rfl)
-    iapply C11.IrisLogic.wpΔ_step_det_slice hneP0 rfl (by intro r h; cases h) (fun σ hp _ hreq => by
-      have hc' := hcmpP0 σ.mem hreq
-      change C11.ptrCmp G.prog.tagEnv σ.mem .eq pPar .null = .ok 0 at hc'
-      simp [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr, hp, hc', finish]; rfl) $$ HP0
-    iintro !> HP0; iapply C11.IrisLogic.wpΔ_val; dsimp only [finish]
+  have _hokX4 := node_storeOK hprog (aid := x.aid) hvX 4 (by decide) 16 pNode (by decide)
+  have _hokX7 := node_storeOK hprog (aid := x.aid) hvX 7 (by decide) 40 pNode (by decide)
+  have _hokX8 := node_storeOK hprog (aid := x.aid) hvX 8 (by decide) 48 pNode (by decide)
+  dsimp only [nodePtr, nodeFldPtr] at _hokX4 _hokX7 _hokX8
+  have hvP' := hvP
+  let Rnil : IProp GF :=
+    iprop(Slice aidPar 0 1 amPar Epar (encodeInt tInt idP) ∗
+          WritablePointsTo amPar Epar (nodeFldPtr aidPar rootPar pathPar 5) pNode 1 (.specified (.ptr .null)) ∗
+          WritablePointsTo amPar Epar (nodeFldPtr aidPar rootPar pathPar 6) pNode 1 (.specified (.ptr .null)))
+  rcases hvP with ⟨rfl, rfl, rfl, horigP, hdurP, hszP, halP, hroP⟩ | ⟨rfl, rfl, rfl, horigP, hdurP, hszP, halP, hroP⟩
+  all_goals (
+    have _hokP5 := node_storeOK hprog (aid := aidPar) hvP' 5 (by decide) 24 pNode (by decide)
+    have _hokP6 := node_storeOK hprog (aid := aidPar) hvP' 6 (by decide) 32 pNode (by decide)
+    dsimp only [nodePtr, nodeFldPtr, List.nil_append, List.cons_append] at _hokP5 _hokP6
+    dsimp only [NodeEntry.ptr] at *
+    -- Block 14: parent = n->parent;
+    simp only [qNone_eq]
+    c11_eval; c11_init as Hvar1
+    -- Block 13: if (parent == NULL) return; -> false
+    c11_cfg; simp only [qNone_eq]; c11_eval
     iapply wp_resume_branch_false a1 12 11 (.ofInt tInt 0) [] (fun _ => rfl); iintro !>
     -- Block 11: prev = n->previous; (= NULL)
-    c11_cfg
-    simp only [qNone_eq]
-    iapply wp_expr_ro a1 _ [.stmt a1 (.initDecl 12 10)]
-    icases wpt_split $$ HX7 with ⟨%hroX7, HpX7⟩
-    rw [show "previous" = nodeFldName 7 from rfl]
-    iapply load_node_fld_ptr_ro hprog (did := 10) hvX 7 (by decide) .null 0 (encodeInt tInt x.id) hneX0 hloadA
-      $$ HvarA HX0 HpX7
-    iintro HvarA HX0 HpX7
-    ihave HX7 : WritablePointsTo x.am (.planned tNode) (nodeFldPtr x.aid tNode [] 7) pNode 1 (.specified (.ptr .null)) $$ [HpX7]
-    · unfold WritablePointsTo; isplitr; · ipureintro; exact hroX7
-      · iexact HpX7
-    dsimp only [finish, Val.ofPtr]
-    have hres2 := C11.IrisLogic.wp_resume_initDecl_var (s := Stuckness.NotStuck) (E := ⊤) (Φ := Φ) a1 sl2 10 detachFun
-      (.specified (.ptr .null)) (C11.encodePtr .null) []
-      hfn1 (by rw [hd2]; rfl) (by rw [hd2, ht2]; rfl)
-      (by rw [ht2]; exact encodeObj_ptr_ok G.prog.tagEnv tNode .null)
-      (by rw [ht2, hlenP]; omega) (by rw [ht2]; exact hrepP .null)
-    rw [hd2] at hres2
-    iapply hres2 $$ Hraw2
-    iintro !> Hvar2
-    have hload2 : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1 (tLdN 12) (.ofPtr .null)
-        (C11.IrisLogic.Var sl2 (.specified (.ptr .null))) := by
-      simpa only [hd2] using C11.IrisLogic.roEval_load_var_ptr a1 sl2 qNone tNode .null
-        detachFun ht2 hfn1 (by rw [hd2]; rfl) (by rw [hd2]; rfl)
+    c11_cfg; simp only [qNone_eq]; c11_eval; c11_init as Hvar2
     -- Block 10: next = n->next; (= nxt)
-    c11_cfg
-    simp only [qNone_eq]
-    iapply wp_expr_ro a1 _ [.stmt a1 (.initDecl 13 9)]
-    icases wpt_split $$ HX8 with ⟨%hroX8, HpX8⟩
-    rw [show "next" = nodeFldName 8 from rfl]
-    iapply load_node_fld_ptr_ro hprog (did := 10) hvX 8 (by decide) nxt 0 (encodeInt tInt x.id) hneX0 hloadA
-      $$ HvarA HX0 HpX8
-    iintro HvarA HX0 HpX8
-    ihave HX8 : WritablePointsTo x.am (.planned tNode) (nodeFldPtr x.aid tNode [] 8) pNode 1 (.specified (.ptr nxt)) $$ [HpX8]
-    · unfold WritablePointsTo; isplitr; · ipureintro; exact hroX8
-      · iexact HpX8
-    dsimp only [finish, Val.ofPtr]
-    have hres3 := C11.IrisLogic.wp_resume_initDecl_var (s := Stuckness.NotStuck) (E := ⊤) (Φ := Φ) a1 sl3 9 detachFun
-      (.specified (.ptr nxt)) (C11.encodePtr nxt) []
-      hfn1 (by rw [hd3]; rfl) (by rw [hd3, ht3]; rfl)
-      (by rw [ht3]; exact encodeObj_ptr_ok G.prog.tagEnv tNode nxt)
-      (by rw [ht3, hlenP]; omega) (by rw [ht3]; exact hrepP nxt)
-    rw [hd3] at hres3
-    iapply hres3 $$ Hraw3
-    iintro !> Hvar3
-    have hload3 : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1 (tLdN 13) (.ofPtr nxt)
-        (C11.IrisLogic.Var sl3 (.specified (.ptr nxt))) := by
-      simpa only [hd3] using C11.IrisLogic.roEval_load_var_ptr a1 sl3 qNone tNode nxt
-        detachFun ht3 hfn1 (by rw [hd3]; rfl) (by rw [hd3]; rfl)
+    c11_cfg; simp only [qNone_eq]; c11_eval; c11_init as Hvar3
     -- Block 9: if (prev != NULL) ... -> false (since prev = NULL)
+    c11_cfg; simp only [qNone_eq]; c11_eval
+    iapply wp_resume_branch_false a1 7 8 (.ofInt tInt 0) [] (fun _ => rfl); iintro !>
+    -- Block 8: parent->first_child = next; (inside empty scope 13)
+    iapply wp_transfer_enter_empty a1 8 13 detachFun detachFun.blocks[8] detachFun.scopes[4] [] hfn1 rfl rfl rfl rfl rfl; iintro !> !>
+    c11_cfg; simp only [qNone_eq]; c11_store HP5
     c11_cfg
-    iapply wp_expr_ro a1 _ [.stmt a1 (.branch 7 8)]
-    iapply C11.IrisLogic.wpΔ_step_det_pure rfl (by intro r h; cases h) (fun _ _ _ => rfl); iintro !>
-    have hb9 := C11.IrisLogic.wpΔ_bind_frame (GF := GF) (E := ⊤) (δ := C11.Bound.readOnly)
-      (Φ := fun v => iprop(WP (finish v [.stmt a1 (.branch 7 8)]) @ Stuckness.NotStuck; ⊤ {{ Φ }}))
-      (.expr a1 (.ptrCmpJoin .ne)) (ExecExpr.unseqInit (.expr a1 (tLdN 12) []) (.expr a1 (.convPtr tNode tNullN) []) [])
-    dsimp only [plug, ExecExpr.unseqInit, List.nil_append] at hb9 ⊢
-    simp only [qNone_eq]
-    iapply hb9
-    have hu9 := wp_unseq (GF := GF) (E := ⊤) (δ1 := C11.Bound.readOnly) (δ2 := C11.Bound.readOnly)
-      (e1 := .expr a1 (tLdN 12) []) (e2 := .expr a1 (.convPtr tNode tNullN) [])
-      (Φ1 := fun v => iprop(⌜v = .ofPtr .null⌝ ∗ C11.IrisLogic.Var sl2 (.specified (.ptr .null))))
-      (Φ2 := fun v => iprop(⌜v = .ofPtr .null⌝))
-      (Ψ := fun v => iprop(C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly ⊤
-        (ExecExpr.resume (.expr a1 (.ptrCmpJoin .ne)) v [])
-        (fun v => iprop(WP (finish v [.stmt a1 (.branch 7 8)]) @ Stuckness.NotStuck; ⊤ {{ Φ }}))))
-      boundIndep_readOnly (by simp [C11.hasActiveCall])
-    rw [bound_readOnly_union] at hu9; dsimp only [ExecExpr.unseqInit] at hu9
-    iapply hu9 $$ [Hvar2] [] [HP0 HP1 HP2 HP3 HP4 HP5 HP6 HP7 HP8 HmX HX0 HX1 HX2 HX3 HX4 HX5 HX6 HX7 HX8 Hrest Hvar1 Hvar3 HvarA HΦ]
-    · iapply hload2 $$ Hvar2
-    · dsimp only [tNullN]; iapply wpΔ_convNull_ro; ipureintro; rfl
-    · iintro %v1 %v2 ⟨%hv1, Hvar2⟩ %hv2; subst hv1 hv2
-      iapply C11.IrisLogic.wpΔ_step_det_pure rfl (by intro r h; cases h) (fun σ _ _ => by
-        simp [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr, C11.ptrCmp, finish]; rfl)
-      iintro !>; iapply C11.IrisLogic.wpΔ_val; dsimp only [finish]
-      iapply wp_resume_branch_false a1 7 8 (.ofInt tInt 0) [] (fun _ => rfl); iintro !>
-      -- Block 8: parent->first_child = next; (inside empty scope 13)
-      let a1t : Activation := { a1 with scopes := ⟨13, []⟩ :: a1.scopes }
-      have hfn1t : a1t.fn.bind (C11.lookupFunById G.prog) = some detachFun := hfn1
-      have hload1t : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1t (tLdN 11) (.ofPtr pPar)
-          (C11.IrisLogic.Var sl1 (.specified (.ptr pPar))) := by
-        simpa only [hd1] using C11.IrisLogic.roEval_load_var_ptr a1t sl1 qNone tNode pPar
-          detachFun ht1 hfn1t (by rw [hd1]; rfl) (by rw [hd1]; rfl)
-      have hload3t : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1t (tLdN 13) (.ofPtr nxt)
-          (C11.IrisLogic.Var sl3 (.specified (.ptr nxt))) := by
-        simpa only [hd3] using C11.IrisLogic.roEval_load_var_ptr a1t sl3 qNone tNode nxt
-          detachFun ht3 hfn1t (by rw [hd3]; rfl) (by rw [hd3]; rfl)
-      iapply wp_transfer_enter_empty a1 8 13 detachFun detachFun.blocks[8] detachFun.scopes[4] [] hfn1 rfl rfl rfl rfl rfl; iintro !> !>
-      c11_cfg
-      rw [show "first_child" = nodeFldName 5 from rfl]
+    iapply wp_transfer_pop_empty ⟨some 5, [⟨13, []⟩, ⟨10, [(13, aid_13), (12, aid_12), (11, aid_11)]⟩], [(10, aid_10)]⟩ 13 [⟨10, [(13, aid_13), (12, aid_12), (11, aid_11)]⟩] (.block 6) [] detachFun [10] hfn1 rfl rfl (by simp [C11.Activation.scopePath, C11.commonPrefixLen]); iintro !>
+    -- Block 6: if (next != NULL) next->previous = prev; else parent->last_child = prev;
+    c11_cfg
+    -- Shared tail (blocks 3..0): null n->parent, n->previous, n->next, tear down locals & param
+    have finishDetach : ∀ (Rtail : IProp GF),
+        Rtail -∗
+        C11.IrisLogic.Var slA (.specified (.ptr (nodePtr x.aid tNode []))) -∗
+        C11.IrisLogic.Var sl1 (.specified (.ptr pPar)) -∗
+        C11.IrisLogic.Var sl2 (.specified (.ptr .null)) -∗
+        C11.IrisLogic.Var sl3 (.specified (.ptr nxt)) -∗
+        Slice x.aid 0 1 x.am (.planned tNode) (encodeInt tInt x.id) -∗
+        WritablePointsTo x.am (.planned tNode) (nodeFldPtr x.aid tNode [] 4) pNode 1 (.specified (.ptr pPar)) -∗
+        WritablePointsTo x.am (.planned tNode) (nodeFldPtr x.aid tNode [] 7) pNode 1 (.specified (.ptr .null)) -∗
+        WritablePointsTo x.am (.planned tNode) (nodeFldPtr x.aid tNode [] 8) pNode 1 (.specified (.ptr nxt)) -∗
+        (Rtail -∗
+         Slice x.aid 0 1 x.am (.planned tNode) (encodeInt tInt x.id) -∗
+         WritablePointsTo x.am (.planned tNode) (nodeFldPtr x.aid tNode [] 4) pNode 1 (.specified (.ptr .null)) -∗
+         WritablePointsTo x.am (.planned tNode) (nodeFldPtr x.aid tNode [] 7) pNode 1 (.specified (.ptr .null)) -∗
+         WritablePointsTo x.am (.planned tNode) (nodeFldPtr x.aid tNode [] 8) pNode 1 (.specified (.ptr .null)) -∗
+         Φ .unit) -∗
+        WP (ExecExpr.transfer a1 (.block 3) []) @ Stuckness.NotStuck; ⊤ {{ Φ }} := by
+      intro Rtail
+      iintro HR HvarA Hvar1 Hvar2 Hvar3 HX0 HX4 HX7 HX8 Hk
+      c11_cfg; simp only [qNone_eq]; c11_store HX4
+      c11_cfg; simp only [qNone_eq]; c11_store HX7
+      c11_cfg; simp only [qNone_eq]; c11_store HX8
+      c11_cfg; dsimp only [a1]; c11_pop_scope; c11_cfg; c11_return; c11_val
+      iapply Hk $$ HR HX0 [HX4] [HX7] [HX8]
+      · simp only [nodeFldPtr, List.nil_append, pNode, Examples.Common.qNone, tNode] at *; iexact HX4
+      · simp only [nodeFldPtr, List.nil_append, pNode, Examples.Common.qNone, tNode] at *; iexact HX7
+      · simp only [nodeFldPtr, List.nil_append, pNode, Examples.Common.qNone, tNode] at *; iexact HX8
+    cases xs with
+    | nil =>
+      icases DLLSeg_nil_elim $$ Hrest with %⟨hnxt_eq, hlast_eq⟩
+      subst hnxt_eq hlast_eq
       simp only [qNone_eq]
-      iapply store_local_node_ptr hprog (did := 11) hvP 5 24 (nodePtr x.aid tNode []) nxt (by decide) (by decide)
-        0 (encodeInt tInt idP) hneP0 (tLdN 13) _ hload1t
-        $$ Hvar1 HP0 Hvar3 HP5 [] [HP1 HP2 HP3 HP4 HP6 HP7 HP8 HmX HX0 HX1 HX2 HX3 HX4 HX5 HX6 HX7 HX8 Hrest Hvar2 HvarA HΦ]
-      · iapply hload3t
-      · iintro Hvar1 HP0 Hvar3 HP5
-        dsimp only [finish]; c11_cfg
-        iapply wp_transfer_pop_empty a1t 13 [⟨10, [(13, sl3.aid), (12, sl2.aid), (11, sl1.aid)]⟩] (.block 6) [] detachFun [10] hfn1t rfl rfl (by simp [a1t, a1, C11.Activation.scopePath, C11.commonPrefixLen]); iintro !>
-        -- Block 6: if (next != NULL) next->previous = prev; else parent->last_child = prev;
-        c11_cfg
-        -- Shared tail (blocks 3..0): null n->parent, n->previous, n->next, tear down locals & param
-        have finishDetach : ∀ (lstFin : PtrVal) (Rtail : IProp GF),
-            Rtail -∗
-            C11.IrisLogic.Var slA (.specified (.ptr (nodePtr x.aid tNode []))) -∗
-            C11.IrisLogic.Var sl1 (.specified (.ptr pPar)) -∗
-            C11.IrisLogic.Var sl2 (.specified (.ptr .null)) -∗
-            C11.IrisLogic.Var sl3 (.specified (.ptr nxt)) -∗
-            Slice x.aid 0 1 x.am (.planned tNode) (encodeInt tInt x.id) -∗
-            WritablePointsTo x.am (.planned tNode) (nodeFldPtr x.aid tNode [] 4) pNode 1 (.specified (.ptr pPar)) -∗
-            WritablePointsTo x.am (.planned tNode) (nodeFldPtr x.aid tNode [] 7) pNode 1 (.specified (.ptr .null)) -∗
-            WritablePointsTo x.am (.planned tNode) (nodeFldPtr x.aid tNode [] 8) pNode 1 (.specified (.ptr nxt)) -∗
-            (Rtail -∗
-             Slice x.aid 0 1 x.am (.planned tNode) (encodeInt tInt x.id) -∗
-             WritablePointsTo x.am (.planned tNode) (nodeFldPtr x.aid tNode [] 4) pNode 1 (.specified (.ptr .null)) -∗
-             WritablePointsTo x.am (.planned tNode) (nodeFldPtr x.aid tNode [] 7) pNode 1 (.specified (.ptr .null)) -∗
-             WritablePointsTo x.am (.planned tNode) (nodeFldPtr x.aid tNode [] 8) pNode 1 (.specified (.ptr .null)) -∗
-             Φ .unit) -∗
-            WP (ExecExpr.transfer a1 (.block 3) []) @ Stuckness.NotStuck; ⊤ {{ Φ }} := by
-          intro lstFin Rtail
-          iintro HR HvarA Hvar1 Hvar2 Hvar3 HX0 HX4 HX7 HX8 Hk
-          -- Block 3: n->parent = NULL;
-          c11_cfg
-          rw [show "parent" = nodeFldName 4 from rfl]
-          simp only [qNone_eq]
-          iapply store_local_node_ptr hprog (did := 10) hvX 4 16 pPar .null (by decide) (by decide)
-            0 (encodeInt tInt x.id) hneX0 tNullN iprop(True) hloadA
-            $$ HvarA HX0 [] HX4 [] [HR Hvar1 Hvar2 Hvar3 HX7 HX8 Hk]
-          · itrivial
-          · iintro _; dsimp only [tNullN]; iapply wpΔ_val_ro; isplitr; · ipureintro; rfl
-            · itrivial
-          · iintro HvarA HX0 _ HX4
-            dsimp only [finish]; c11_cfg
-            -- Block 2: n->previous = NULL;
-            rw [show "previous" = nodeFldName 7 from rfl]
-            simp only [qNone_eq]
-            iapply store_local_node_ptr hprog (did := 10) hvX 7 40 .null .null (by decide) (by decide)
-              0 (encodeInt tInt x.id) hneX0 tNullN iprop(True) hloadA
-              $$ HvarA HX0 [] HX7 [] [HR Hvar1 Hvar2 Hvar3 HX4 HX8 Hk]
-            · itrivial
-            · iintro _; dsimp only [tNullN]; iapply wpΔ_val_ro; isplitr; · ipureintro; rfl
-              · itrivial
-            · iintro HvarA HX0 _ HX7
-              dsimp only [finish]; c11_cfg
-              -- Block 1: n->next = NULL;
-              rw [show "next" = nodeFldName 8 from rfl]
-              simp only [qNone_eq]
-              iapply store_local_node_ptr hprog (did := 10) hvX 8 48 nxt .null (by decide) (by decide)
-                0 (encodeInt tInt x.id) hneX0 tNullN iprop(True) hloadA
-                $$ HvarA HX0 [] HX8 [] [HR Hvar1 Hvar2 Hvar3 HX4 HX7 Hk]
-              · itrivial
-              · iintro _; dsimp only [tNullN]; iapply wpΔ_val_ro; isplitr; · ipureintro; rfl
-                · itrivial
-              · iintro HvarA HX0 _ HX8
-                dsimp only [finish]; c11_cfg
-                iapply C11.IrisLogic.wp_transfer_pop_var a1 10 sl3 [(12, sl2.aid), (11, sl1.aid)] [] (.block 0) [] detachFun []
-                  (.specified (.ptr nxt)) hfn1 (by simp [a1, hd3]) rfl (by simp [a1, C11.commonPrefixLen]) $$ Hvar3; iintro !>
-                iapply C11.IrisLogic.wp_transfer_pop_var ⟨some 5, [⟨10, [(12, sl2.aid), (11, sl1.aid)]⟩], [(10, slA.aid)]⟩ 10 sl2 [(11, sl1.aid)] [] (.block 0) [] detachFun []
-                  (.specified (.ptr .null)) hfn1 (by simp [hd2]) rfl (by simp [C11.commonPrefixLen]) $$ Hvar2; iintro !>
-                iapply C11.IrisLogic.wp_transfer_pop_var ⟨some 5, [⟨10, [(11, sl1.aid)]⟩], [(10, slA.aid)]⟩ 10 sl1 [] [] (.block 0) [] detachFun []
-                  (.specified (.ptr pPar)) hfn1 (by simp [hd1]) rfl (by simp [C11.commonPrefixLen]) $$ Hvar1; iintro !>
-                iapply wp_transfer_pop_empty ⟨some 5, [⟨10, []⟩], [(10, slA.aid)]⟩ 10 [] (.block 0) [] detachFun [] hfn1 rfl rfl (by simp [C11.commonPrefixLen]); iintro !>
-                c11_cfg
-                iapply C11.IrisLogic.wp_transfer_ret_var a0 slA [] .unit [] detachFun
-                  (.specified (.ptr (nodePtr x.aid tNode []))) hfn0 rfl (by simp [a0, hdA]) $$ HvarA; iintro !>
-                c11_cfg
-                c11_val
-                iapply Hk $$ HR HX0 HX4 HX7 HX8
-        cases xs with
-        | nil =>
-          icases DLLSeg_nil_elim $$ Hrest with %⟨hnxt_eq, hlast_eq⟩
-          subst hnxt_eq hlast_eq
-          iapply wp_expr_ro a1 _ [.stmt a1 (.branch 4 5)]
-          iapply C11.IrisLogic.wpΔ_step_det_pure rfl (by intro r h; cases h) (fun _ _ _ => rfl); iintro !>
-          have hb6 := C11.IrisLogic.wpΔ_bind_frame (GF := GF) (E := ⊤) (δ := C11.Bound.readOnly)
-            (Φ := fun v => iprop(WP (finish v [.stmt a1 (.branch 4 5)]) @ Stuckness.NotStuck; ⊤ {{ Φ }}))
-            (.expr a1 (.ptrCmpJoin .ne)) (ExecExpr.unseqInit (.expr a1 (tLdN 13) []) (.expr a1 (.convPtr tNode tNullN) []) [])
-          dsimp only [plug, ExecExpr.unseqInit, List.nil_append] at hb6 ⊢
-          simp only [qNone_eq]
-          iapply hb6
-          have hu6 := wp_unseq (GF := GF) (E := ⊤) (δ1 := C11.Bound.readOnly) (δ2 := C11.Bound.readOnly)
-            (e1 := .expr a1 (tLdN 13) []) (e2 := .expr a1 (.convPtr tNode tNullN) [])
-            (Φ1 := fun v => iprop(⌜v = .ofPtr .null⌝ ∗ C11.IrisLogic.Var sl3 (.specified (.ptr .null))))
-            (Φ2 := fun v => iprop(⌜v = .ofPtr .null⌝))
-            (Ψ := fun v => iprop(C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly ⊤
-              (ExecExpr.resume (.expr a1 (.ptrCmpJoin .ne)) v [])
-              (fun v => iprop(WP (finish v [.stmt a1 (.branch 4 5)]) @ Stuckness.NotStuck; ⊤ {{ Φ }}))))
-            boundIndep_readOnly (by simp [C11.hasActiveCall])
-          rw [bound_readOnly_union] at hu6; dsimp only [ExecExpr.unseqInit] at hu6
-          iapply hu6 $$ [Hvar3] [] [HP0 HP1 HP2 HP3 HP4 HP5 HP6 HP7 HP8 HmX HX0 HX1 HX2 HX3 HX4 HX5 HX6 HX7 HX8 Hvar1 Hvar2 HvarA HΦ]
-          · iapply hload3 $$ Hvar3
-          · dsimp only [tNullN]; iapply wpΔ_convNull_ro; ipureintro; rfl
-          · iintro %v1 %v2 ⟨%hv1, Hvar3⟩ %hv2; subst hv1 hv2
-            iapply C11.IrisLogic.wpΔ_step_det_pure rfl (by intro r h; cases h) (fun σ _ _ => by
-              simp [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, C11.ptrCmp, finish]; rfl)
-            iintro !>; iapply C11.IrisLogic.wpΔ_val; dsimp only [finish]
-            simp only [Bool.true_eq_false, ↓reduceIte]
-            iapply wp_resume_branch_false a1 4 5 (.ofInt tInt 0) [] (fun _ => rfl); iintro !>
-            -- Block 5: parent->last_child = prev; (= NULL, inside empty scope 15)
-            let a1f : Activation := { a1 with scopes := ⟨15, []⟩ :: a1.scopes }
-            have hfn1f : a1f.fn.bind (C11.lookupFunById G.prog) = some detachFun := hfn1
-            have hload1f : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1f (tLdN 11) (.ofPtr pPar)
-                (C11.IrisLogic.Var sl1 (.specified (.ptr pPar))) := by
-              simpa only [hd1] using C11.IrisLogic.roEval_load_var_ptr a1f sl1 qNone tNode pPar
-                detachFun ht1 hfn1f (by rw [hd1]; rfl) (by rw [hd1]; rfl)
-            have hload2f : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1f (tLdN 12) (.ofPtr .null)
-                (C11.IrisLogic.Var sl2 (.specified (.ptr .null))) := by
-              simpa only [hd2] using C11.IrisLogic.roEval_load_var_ptr a1f sl2 qNone tNode .null
-                detachFun ht2 hfn1f (by rw [hd2]; rfl) (by rw [hd2]; rfl)
-            iapply wp_transfer_enter_empty a1 5 15 detachFun detachFun.blocks[5] detachFun.scopes[2] [] hfn1 rfl rfl rfl rfl rfl; iintro !> !>
-            c11_cfg
-            rw [show "last_child" = nodeFldName 6 from rfl]
-            simp only [qNone_eq]
-            iapply store_local_node_ptr hprog (did := 11) hvP 6 32 (nodePtr x.aid tNode []) .null (by decide) (by decide)
-              0 (encodeInt tInt idP) hneP0 (tLdN 12) _ hload1f
-              $$ Hvar1 HP0 Hvar2 HP6 [] [HP1 HP2 HP3 HP4 HP5 HP7 HP8 HmX HX0 HX1 HX2 HX3 HX4 HX5 HX6 HX7 HX8 Hvar3 HvarA HΦ]
-            · iapply hload2f
-            · iintro Hvar1 HP0 Hvar2 HP6
-              dsimp only [finish, a1f, a1]; c11_step; c11_step
-              iapply finishDetach .null
-                iprop(Slice aidPar 0 1 amPar Epar (encodeInt tInt idP) ∗
-                      WritablePointsTo amPar Epar (nodeFldPtr aidPar rootPar pathPar 5) pNode 1 (.specified (.ptr .null)) ∗
-                      WritablePointsTo amPar Epar (nodeFldPtr aidPar rootPar pathPar 6) pNode 1 (.specified (.ptr .null)))
-                $$ [HP0 HP5 HP6] HvarA Hvar1 Hvar2 Hvar3 HX0 HX4 HX7 HX8
-                [HP1 HP2 HP3 HP4 HP7 HP8 HmX HX1 HX2 HX3 HX5 HX6 HΦ]
-              · iframe HP0 HP5 HP6
-              · iintro ⟨HP0, HP5, HP6⟩ HX0 HX4 HX7 HX8
-                iapply HΦ $$ [HP0 HP1 HP2 HP3 HP4 HP5 HP6 HP7 HP8] []
-                · isplitr; · ipureintro; exact ⟨hvP, hidP, hrefsP, hstP, hactP⟩
-                  · iframe HP0 HP1 HP2 HP3 HP4 HP5 HP6 HP7 HP8
-                · ipureintro; exact ⟨rfl, rfl⟩
-                · iframe HmX
-                  isplitr; · ipureintro; exact ⟨hvX, hidX, hrefsX, hstX, hactX⟩
-                  · iframe HX0 HX1 HX2 HX3 HX4 HX5 HX6 HX7 HX8
-        | cons y ys =>
-          icases DLLSeg_cons_elim $$ Hrest with ⟨%hnxt_eq, %nxtY, HY, Hys⟩
-          icases HeapNode_elim $$ HY with ⟨HmY, %⟨hvY, hidY, hrefsY, hstY, hactY⟩, HY0, HY1, HY2, HY3, HY4, HY5, HY6, HY7, HY8⟩
-          subst hnxt_eq
-          have hneY0 : (encodeInt tInt y.id).length > 0 := by rw [encodeInt_length]; decide
-          iapply wp_expr_ro a1 _ [.stmt a1 (.branch 4 5)]
-          iapply C11.IrisLogic.wpΔ_step_det_pure rfl (by intro r h; cases h) (fun _ _ _ => rfl); iintro !>
-          have hb6 := C11.IrisLogic.wpΔ_bind_frame (GF := GF) (E := ⊤) (δ := C11.Bound.readOnly)
-            (Φ := fun v => iprop(WP (finish v [.stmt a1 (.branch 4 5)]) @ Stuckness.NotStuck; ⊤ {{ Φ }}))
-            (.expr a1 (.ptrCmpJoin .ne)) (ExecExpr.unseqInit (.expr a1 (tLdN 13) []) (.expr a1 (.convPtr tNode tNullN) []) [])
-          dsimp only [plug, ExecExpr.unseqInit, List.nil_append] at hb6 ⊢
-          simp only [qNone_eq]
-          iapply hb6
-          have hu6 := wp_unseq (GF := GF) (E := ⊤) (δ1 := C11.Bound.readOnly) (δ2 := C11.Bound.readOnly)
-            (e1 := .expr a1 (tLdN 13) []) (e2 := .expr a1 (.convPtr tNode tNullN) [])
-            (Φ1 := fun v => iprop(⌜v = .ofPtr (nodePtr y.aid tNode [])⌝ ∗ C11.IrisLogic.Var sl3 (.specified (.ptr (nodePtr y.aid tNode [])))))
-            (Φ2 := fun v => iprop(⌜v = .ofPtr .null⌝))
-            (Ψ := fun v => iprop(C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly ⊤
-              (ExecExpr.resume (.expr a1 (.ptrCmpJoin .ne)) v [])
-              (fun v => iprop(WP (finish v [.stmt a1 (.branch 4 5)]) @ Stuckness.NotStuck; ⊤ {{ Φ }}))))
-            boundIndep_readOnly (by simp [C11.hasActiveCall])
-          rw [bound_readOnly_union] at hu6; dsimp only [ExecExpr.unseqInit] at hu6
-          iapply hu6 $$ [Hvar3] [] [HP0 HP1 HP2 HP3 HP4 HP5 HP6 HP7 HP8 HmX HX0 HX1 HX2 HX3 HX4 HX5 HX6 HX7 HX8 HmY HY0 HY1 HY2 HY3 HY4 HY5 HY6 HY7 HY8 Hys Hvar1 Hvar2 HvarA HΦ]
-          · dsimp only [NodeEntry.ptr] at *; iapply hload3 $$ Hvar3
-          · dsimp only [tNullN]; iapply wpΔ_convNull_ro; ipureintro; rfl
-          · iintro %v1 %v2 ⟨%hv1, Hvar3⟩ %hv2; subst hv1 hv2
-            have hcmpY1 := nodePtr_cmp_null hprog (aid := y.aid) hvY .ne (.inr rfl)
-            iapply C11.IrisLogic.wpΔ_step_det_slice hneY0 rfl (by intro r h; cases h) (fun σ hp _ hreq => by
-              have hc' := hcmpY1 σ.mem hreq
-              simp [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr, hp, hc', finish]; rfl) $$ HY0
-            iintro !> HY0; iapply C11.IrisLogic.wpΔ_val; dsimp only [finish]
-            iapply wp_resume_branch_true a1 4 5 (.ofInt tInt 1) [] (fun _ => rfl); iintro !>
-            -- Block 4: next->previous = prev; (= NULL, inside empty scope 14)
-            let a1t4 : Activation := { a1 with scopes := ⟨14, []⟩ :: a1.scopes }
-            have hfn1t4 : a1t4.fn.bind (C11.lookupFunById G.prog) = some detachFun := hfn1
-            have hload3t4 : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1t4 (tLdN 13) (.ofPtr (nodePtr y.aid tNode []))
-                (C11.IrisLogic.Var sl3 (.specified (.ptr (nodePtr y.aid tNode [])))) := by
-              simpa only [hd3] using C11.IrisLogic.roEval_load_var_ptr a1t4 sl3 qNone tNode (nodePtr y.aid tNode [])
-                detachFun ht3 hfn1t4 (by rw [hd3]; rfl) (by rw [hd3]; rfl)
-            have hload2t4 : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1t4 (tLdN 12) (.ofPtr .null)
-                (C11.IrisLogic.Var sl2 (.specified (.ptr .null))) := by
-              simpa only [hd2] using C11.IrisLogic.roEval_load_var_ptr a1t4 sl2 qNone tNode .null
-                detachFun ht2 hfn1t4 (by rw [hd2]; rfl) (by rw [hd2]; rfl)
-            iapply wp_transfer_enter_empty a1 4 14 detachFun detachFun.blocks[4] detachFun.scopes[1] [] hfn1 rfl rfl rfl rfl rfl; iintro !> !>
-            c11_cfg
-            rw [show "previous" = nodeFldName 7 from rfl]
-            simp only [qNone_eq]
-            iapply store_local_node_ptr hprog (did := 13) hvY 7 40 (nodePtr x.aid tNode []) .null (by decide) (by decide)
-              0 (encodeInt tInt y.id) hneY0 (tLdN 12) _ hload3t4
-              $$ Hvar3 HY0 Hvar2 HY7 [] [HP0 HP1 HP2 HP3 HP4 HP5 HP6 HP7 HP8 HmX HX0 HX1 HX2 HX3 HX4 HX5 HX6 HX7 HX8 HmY HY1 HY2 HY3 HY4 HY5 HY6 HY8 Hys Hvar1 HvarA HΦ]
-            · iapply hload2t4
-            · iintro Hvar3 HY0 Hvar2 HY7
-              dsimp only [finish, a1t4, a1]; c11_step; c11_step
-              dsimp only [NodeEntry.ptr] at *
-              iapply finishDetach last
-                iprop(Slice y.aid 0 1 y.am (.planned tNode) (encodeInt tInt y.id) ∗
-                      WritablePointsTo y.am (.planned tNode) (nodeFldPtr y.aid tNode [] 7) pNode 1 (.specified (.ptr .null)))
-                $$ [HY0 HY7] HvarA Hvar1 Hvar2 Hvar3 HX0 HX4 HX7 HX8
-                [HP0 HP1 HP2 HP3 HP4 HP5 HP6 HP7 HP8 HmX HX1 HX2 HX3 HX5 HX6 HmY HY1 HY2 HY3 HY4 HY5 HY6 HY8 Hys HΦ]
-              · iframe HY0 HY7
-              · iintro ⟨HY0, HY7⟩ HX0 HX4 HX7 HX8
-                iapply HΦ $$ [HP0 HP1 HP2 HP3 HP4 HP5 HP6 HP7 HP8] [HmY HY0 HY1 HY2 HY3 HY4 HY5 HY6 HY7 HY8 Hys]
-                · isplitr; · ipureintro; exact ⟨hvP, hidP, hrefsP, hstP, hactP⟩
-                  · dsimp only [next', last', NodeEntry.ptr]
-                    iframe HP0 HP1 HP2 HP3 HP4 HP5 HP6 HP7 HP8
-                · isplitr; · ipureintro; rfl
-                  · iexists nxtY
-                    isplitl [HmY HY0 HY1 HY2 HY3 HY4 HY5 HY6 HY7 HY8]
-                    · iframe HmY; isplitr; · ipureintro; exact ⟨hvY, hidY, hrefsY, hstY, hactY⟩
-                      · iframe HY0 HY1 HY2 HY3 HY4 HY5 HY6 HY7 HY8
-                    · iexact Hys
-                · iframe HmX
-                  isplitr; · ipureintro; exact ⟨hvX, hidX, hrefsX, hstX, hactX⟩
-                  · iframe HX0 HX1 HX2 HX3 HX4 HX5 HX6 HX7 HX8
+      c11_eval
+      iapply wp_resume_branch_false a1 4 5 (.ofInt tInt 0) [] (fun _ => rfl); iintro !>
+      -- Block 5: parent->last_child = prev; (= NULL, inside empty scope 15)
+      iapply wp_transfer_enter_empty a1 5 15 detachFun detachFun.blocks[5] detachFun.scopes[2] [] hfn1 rfl rfl rfl rfl rfl; iintro !> !>
+      c11_cfg; simp only [qNone_eq]; c11_store HP6
+      c11_cfg; dsimp only [a1]
+      iapply wp_transfer_pop_empty ⟨some 5, [⟨15, []⟩, ⟨10, [(13, aid_13), (12, aid_12), (11, aid_11)]⟩], [(10, aid_10)]⟩ 15 [⟨10, [(13, aid_13), (12, aid_12), (11, aid_11)]⟩] (.block 3) [] detachFun [10] hfn1 rfl rfl (by simp [C11.Activation.scopePath, C11.commonPrefixLen]); iintro !>
+      iapply finishDetach Rnil
+        $$ [HP0 HP5 HP6] HvarA Hvar1 Hvar2 Hvar3 HX0 HX4 HX7 HX8
+        [HP1 HP2 HP3 HP4 HP7 HP8 HmX HX1 HX2 HX3 HX5 HX6 HΦ]
+      · dsimp only [Rnil]
+        simp only [nodeFldPtr, List.append_eq, List.nil_append, List.cons_append, pNode, Examples.Common.qNone, tNode, tScene] at *
+        iframe HP0 HP5 HP6
+      · iintro ⟨HP0, HP5, HP6⟩ HX0 HX4 HX7 HX8
+        iapply HΦ $$ [HP0 HP1 HP2 HP3 HP4 HP5 HP6 HP7 HP8] []
+        · isplitr; · ipureintro; exact ⟨hvP', hidP, hrefsP, hstP, hactP⟩
+          · simp only [nodeFldPtr, List.nil_append, List.cons_append, pNode, Examples.Common.qNone, tNode, tScene] at *
+            iframe HP0 HP1 HP2 HP3 HP4 HP5 HP6 HP7 HP8
+        · ipureintro; exact ⟨rfl, rfl⟩
+        · iframe HmX
+          isplitr; · ipureintro; exact ⟨hvX, hidX, hrefsX, hstX, hactX⟩
+          · iframe HX0 HX1 HX2 HX3 HX4 HX5 HX6 HX7 HX8
+    | cons y ys =>
+      icases DLLSeg_cons_elim $$ Hrest with ⟨%hnxt_eq, %nxtY, HY, Hys⟩
+      icases HeapNode_elim $$ HY with ⟨HmY, %⟨hvY, hidY, hrefsY, hstY, hactY⟩, HY0, HY1, HY2, HY3, HY4, HY5, HY6, HY7, HY8⟩
+      subst hnxt_eq
+      have _hokY7 := node_storeOK hprog (aid := y.aid) hvY 7 (by decide) 40 pNode (by decide)
+      dsimp only [nodePtr, nodeFldPtr] at _hokY7
+      dsimp only [NodeEntry.ptr] at *
+      simp only [qNone_eq]
+      c11_eval
+      iapply wp_resume_branch_true a1 4 5 (.ofInt tInt 1) [] (fun _ => rfl); iintro !>
+      -- Block 4: next->previous = prev; (= NULL, inside empty scope 14)
+      iapply wp_transfer_enter_empty a1 4 14 detachFun detachFun.blocks[4] detachFun.scopes[1] [] hfn1 rfl rfl rfl rfl rfl; iintro !> !>
+      c11_cfg; simp only [qNone_eq]; c11_store HY7
+      c11_cfg; dsimp only [a1]
+      iapply wp_transfer_pop_empty ⟨some 5, [⟨14, []⟩, ⟨10, [(13, aid_13), (12, aid_12), (11, aid_11)]⟩], [(10, aid_10)]⟩ 14 [⟨10, [(13, aid_13), (12, aid_12), (11, aid_11)]⟩] (.block 3) [] detachFun [10] hfn1 rfl rfl (by simp [C11.Activation.scopePath, C11.commonPrefixLen]); iintro !>
+      dsimp only [NodeEntry.ptr] at *
+      iapply finishDetach
+        iprop(Slice y.aid 0 1 y.am (.planned tNode) (encodeInt tInt y.id) ∗
+              WritablePointsTo y.am (.planned tNode) (nodeFldPtr y.aid tNode [] 7) pNode 1 (.specified (.ptr .null)))
+        $$ [HY0 HY7] HvarA Hvar1 Hvar2 Hvar3 HX0 HX4 HX7 HX8
+        [HP0 HP1 HP2 HP3 HP4 HP5 HP6 HP7 HP8 HmX HX1 HX2 HX3 HX5 HX6 HmY HY1 HY2 HY3 HY4 HY5 HY6 HY8 Hys HΦ]
+      · simp only [nodeFldPtr, List.nil_append, pNode, Examples.Common.qNone, tNode] at *
+        iframe HY0 HY7
+      · iintro ⟨HY0, HY7⟩ HX0 HX4 HX7 HX8
+        iapply HΦ $$ [HP0 HP1 HP2 HP3 HP4 HP5 HP6 HP7 HP8] [HmY HY0 HY1 HY2 HY3 HY4 HY5 HY6 HY7 HY8 Hys]
+        · isplitr; · ipureintro; exact ⟨hvP', hidP, hrefsP, hstP, hactP⟩
+          · dsimp only [next', last', NodeEntry.ptr]
+            simp only [nodeFldPtr, List.append_eq, List.nil_append, List.cons_append, pNode, Examples.Common.qNone, tNode, tScene] at *
+            iframe HP0 HP1 HP2 HP3 HP4 HP5 HP6 HP7 HP8
+        · isplitr; · ipureintro; rfl
+          · iexists nxtY
+            isplitl [HmY HY0 HY1 HY2 HY3 HY4 HY5 HY6 HY7 HY8]
+            · iframe HmY; isplitr; · ipureintro; exact ⟨hvY, hidY, hrefsY, hstY, hactY⟩
+              · iframe HY0 HY1 HY2 HY3 HY4 HY5 HY6 HY7 HY8
+            · iexact Hys
+        · iframe HmX
+          isplitr; · ipureintro; exact ⟨hvX, hidX, hrefsX, hstX, hactX⟩
+          · iframe HX0 HX1 HX2 HX3 HX4 HX5 HX6 HX7 HX8)
 
 -- -------------------------------------------------------------------------
 -- Spec 7: `destroy_node(struct Node *n)` (head element with `refs = 1`)
@@ -2808,32 +1721,17 @@ theorem destroy_node_spec (hprog : G.prog = sceneMemSafetyProg)
       WP (ExecExpr.bindParams 6 [(14, pNode, .ofPtr x.ptr)] [] 9 [] [])
         @ Stuckness.NotStuck; ⊤ {{ Φ }} := by
   intro next' last' Φ
-  have hszP8 : C11.sizeof G.prog.tagEnv pNode = 8 := by rw [hprog]; exact pNode_sizeof
-  have hencX : C11.encodeObj G.prog.tagEnv pNode (.specified (.ptr x.ptr)) = some (C11.encodePtr x.ptr) :=
-    encodeObj_ptr_ok G.prog.tagEnv tNode x.ptr
-  have hlenP : (C11.encodePtr x.ptr).length = 8 := C11.encodePtr_length x.ptr
-  have hrepX : C11.Represents G.prog.tagEnv pNode (C11.encodePtr x.ptr) (.specified (.ptr x.ptr)) :=
-    Examples.Common.represents_ptr_ok G.prog.tagEnv tNode x.ptr hszP8
   have hlkD : C11.lookupFunByName G.prog "detach" = some (5, detachFun) := by rw [hprog]; rfl
   have hlkU : C11.lookupFunByName G.prog "node_unref" = some (3, nodeUnrefFun) := by rw [hprog]; rfl
   iintro Hpar Hseg HΦ
-  iapply C11.IrisLogic.wp_bindParams_cons_var 6 14 pNode (.ofPtr x.ptr) (.specified (.ptr x.ptr))
-    [] [] 9 [] [] (C11.encodePtr x.ptr) rfl (by omega) hencX (by omega) hrepX
-  iintro !> %slA %⟨hdA, htA, _hroA⟩ HvarA
-  iapply wp_bindParams_nil_any 6 [(14, slA.aid)] 9 [] []
-  iintro !>
-  let a0 : Activation := ⟨some 6, [], [(14, slA.aid)]⟩
-  have hfn0 : a0.fn.bind (C11.lookupFunById G.prog) = some destroyNodeFun := by rw [hprog]; rfl
-  iapply wp_transfer_enter a0 9 16 destroyNodeFun destroyNodeFun.blocks[9] destroyNodeFun.scopes[0] [] hfn0 rfl rfl rfl rfl
-  iintro !>
-  simp only [destroyNodeFun, sceneMemSafetyProg_fn_destroy_node, List.getElem_cons_zero]
-  c11_cfg
-  let a1 : Activation := ⟨some 6, [⟨16, []⟩], [(14, slA.aid)]⟩
+  c11_enter_fn [HvarA]
+  rename_i aid_14
+  let slA : C11.IrisLogic.Slot := ⟨14, aid_14, pNode, false⟩
+  let a1 : Activation := ⟨some 6, [⟨16, []⟩], [(14, aid_14)]⟩
   have hfn1 : a1.fn.bind (C11.lookupFunById G.prog) = some destroyNodeFun := by rw [hprog]; rfl
   have hloadA : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1 (tLdN 14) (.ofPtr x.ptr)
-      (C11.IrisLogic.Var slA (.specified (.ptr x.ptr))) := by
-    simpa only [hdA] using C11.IrisLogic.roEval_load_var_ptr a1 slA qNone tNode x.ptr
-      destroyNodeFun htA hfn1 (by rw [hdA]; rfl) (by rw [hdA]; rfl)
+      (C11.IrisLogic.Var slA (.specified (.ptr x.ptr))) :=
+    C11.IrisLogic.roEval_load_var_ptr a1 slA qNone tNode x.ptr destroyNodeFun rfl hfn1 rfl rfl
   -- Block 9: detach(n);
   simp only [qNone_eq]
   iapply wp_call1_ro a1 "detach" 5 detachFun (tLdN 14) (.ofPtr x.ptr) _ [.stmt a1 (.next 8)] hlkD
@@ -2849,96 +1747,57 @@ theorem destroy_node_spec (hprog : G.prog = sceneMemSafetyProg)
   iintro Hpar' Hseg' HX
   dsimp only [finish]; c11_cfg
   icases HeapNode_elim $$ HX with ⟨HmX, %⟨hvX, hidX, hrefsX, hstX, hactX⟩, HX0, HX1, HX2, HX3, HX4, HX5, HX6, HX7, HX8⟩
-  have hneX0 : (encodeInt tInt x.id).length > 0 := by rw [encodeInt_length]; decide
-  -- Block 8: n->state = 3;
-  rw [show "state" = nodeFldName 2 from rfl]
+  have _hvtaX2 := node_valid_vta hprog (aid := x.aid) hvX 2 (by decide) 8 (.int tInt) (by decide)
+  have _hvtaX3 := node_valid_vta hprog (aid := x.aid) hvX 3 (by decide) 12 (.int tInt) (by decide)
+  have _hokX2 := node_storeOK hprog (aid := x.aid) hvX 2 (by decide) 8 (.int tInt) (by decide)
+  have _hokX3 := node_storeOK hprog (aid := x.aid) hvX 3 (by decide) 12 (.int tInt) (by decide)
+  have _hokX4 := node_storeOK hprog (aid := x.aid) hvX 4 (by decide) 16 pNode (by decide)
+  have _hokX5 := node_storeOK hprog (aid := x.aid) hvX 5 (by decide) 24 pNode (by decide)
+  have _hokX6 := node_storeOK hprog (aid := x.aid) hvX 6 (by decide) 32 pNode (by decide)
+  have _hokX7 := node_storeOK hprog (aid := x.aid) hvX 7 (by decide) 40 pNode (by decide)
+  have _hokX8 := node_storeOK hprog (aid := x.aid) hvX 8 (by decide) 48 pNode (by decide)
+  dsimp only [nodePtr, nodeFldPtr] at _hvtaX2 _hvtaX3 _hokX2 _hokX3 _hokX4 _hokX5 _hokX6 _hokX7 _hokX8
+  have _hroX := hvX.ro_false
   dsimp only [NodeEntry.ptr] at *
+  -- Blocks 8..2: set state = 3, active = 0, null pointers 4..8
   simp only [qNone_eq]
-  iapply store_local_node_int hprog (did := 14) hvX 2 8 x.st 3 (by decide) (by decide) hstX ir3
-    0 (encodeInt tInt x.id) hneX0 (tIntV 3) iprop(True) hloadA
-    $$ HvarA HX0 [] HX2 [] [Hpar' Hseg' HmX HX1 HX3 HX4 HX5 HX6 HX7 HX8 HΦ]
-  · itrivial
-  · iintro _; iapply wpΔ_val_ro; isplitr; · ipureintro; rfl
-    · itrivial
-  · iintro HvarA HX0 _ HX2
-    dsimp only [finish]; c11_cfg
-    -- Block 7: n->active = 0;
-    rw [show "active" = nodeFldName 3 from rfl]
-    simp only [qNone_eq]
-    iapply store_local_node_int hprog (did := 14) hvX 3 12 x.act 0 (by decide) (by decide) hactX ir0
-      0 (encodeInt tInt x.id) hneX0 (tIntV 0) iprop(True) hloadA
-      $$ HvarA HX0 [] HX3 [] [Hpar' Hseg' HmX HX1 HX2 HX4 HX5 HX6 HX7 HX8 HΦ]
-    · itrivial
-    · iintro _; iapply wpΔ_val_ro; isplitr; · ipureintro; rfl
-      · itrivial
-    · iintro HvarA HX0 _ HX3
-      dsimp only [finish]; c11_step
-      -- Local shorthand for nulling pointer fields `4..8` (blocks `6..2`).
-      have stepNull : ∀ (pc pc' ord off : Nat) (oldT : PtrVal)
-          (hord : ord < 9) (hrp : C11.resolvePath sceneTagEnv tNode [.field ord] = some (off, pNode))
-          (hblk : destroyNodeFun.blocks[pc]? = some { scopes := [16], instr := .eval (.store pNode (tNf (tLdN 14) (nodeFldName ord)) tNullN) pc' }),
-          C11.IrisLogic.Var (GF := GF) slA (.specified (.ptr (nodePtr x.aid tNode []))) -∗
-          Slice x.aid 0 1 x.am (.planned tNode) (encodeInt tInt x.id) -∗
-          WritablePointsTo x.am (.planned tNode) (nodeFldPtr x.aid tNode [] ord) pNode 1 (.specified (.ptr oldT)) -∗
-          (C11.IrisLogic.Var slA (.specified (.ptr (nodePtr x.aid tNode []))) -∗
-           Slice x.aid 0 1 x.am (.planned tNode) (encodeInt tInt x.id) -∗
-           WritablePointsTo x.am (.planned tNode) (nodeFldPtr x.aid tNode [] ord) pNode 1 (.specified (.ptr .null)) -∗
-           WP (ExecExpr.transfer a1 (.block pc') []) @ Stuckness.NotStuck; ⊤ {{ Φ }}) -∗
-          WP (ExecExpr.transfer a1 (.block pc) []) @ Stuckness.NotStuck; ⊤ {{ Φ }} := by
-        intro pc pc' ord off oldT hord hrp hblk
-        iintro HvarA HX0 HW Hk
-        iapply wp_transfer_block a1 pc [] destroyNodeFun _ hfn1 hblk rfl; iintro !>
-        iapply wp_stmt_eval a1 pc pc' _ [] destroyNodeFun _ hfn1 hblk rfl; iintro !>
-        iapply store_local_node_ptr hprog (did := 14) hvX ord off oldT .null hord hrp
-          0 (encodeInt tInt x.id) hneX0 tNullN iprop(True) hloadA
-          $$ HvarA HX0 [] HW [] [Hk]
-        · itrivial
-        · iintro _; dsimp only [tNullN]; iapply wpΔ_val_ro; isplitr; · ipureintro; rfl
-          · itrivial
-        · iintro HvarA HX0 _ HW
-          dsimp only [finish]; c11_cfg
-          iapply Hk $$ HvarA HX0 HW
-      iapply stepNull 6 5 4 16 .null (by decide) (by decide) rfl $$ HvarA HX0 HX4
-      iintro HvarA HX0 HX4
-      iapply stepNull 5 4 5 24 x.first (by decide) (by decide) rfl $$ HvarA HX0 HX5
-      iintro HvarA HX0 HX5
-      iapply stepNull 4 3 6 32 x.last (by decide) (by decide) rfl $$ HvarA HX0 HX6
-      iintro HvarA HX0 HX6
-      iapply stepNull 3 2 7 40 .null (by decide) (by decide) rfl $$ HvarA HX0 HX7
-      iintro HvarA HX0 HX7
-      iapply stepNull 2 1 8 48 .null (by decide) (by decide) rfl $$ HvarA HX0 HX8
-      iintro HvarA HX0 HX8
-      -- Block 1: node_unref(n); (frees `x` since `x.refs = 1`)
-      c11_cfg
-      simp only [qNone_eq]
-      iapply wp_call1_ro a1 "node_unref" 3 nodeUnrefFun (tLdN 14) (.ofPtr (nodePtr x.aid tNode [])) _ [.stmt a1 (.next 0)] hlkU
-        hloadA rfl $$ HvarA [Hpar' Hseg' HmX HX0 HX1 HX2 HX3 HX4 HX5 HX6 HX7 HX8 HΦ]
-      iintro HvarA
-      have hblU := wp_bind_list (s := Stuckness.NotStuck) (E := ⊤) (Φ := Φ)
-        [C11.Frame.call a1, .stmt a1 (.next 0)]
-        (ExecExpr.bindParams 3 [(5, pNode, .ofPtr (nodePtr x.aid tNode []))] [] 4 [] [])
-      rw [C11.IrisLogic.plugList_bindParams] at hblU
-      simp only [nodeUnrefFun, sceneMemSafetyProg_fn_node_unref, qNone_eq, List.zip, List.map, List.zipWith] at hblU ⊢
-      iapply hblU
-      let xDead : NodeEntry := ⟨x.aid, x.am, x.id, 1, 3, 0, .null, .null⟩
-      rw [show nodePtr x.aid tNode [] = xDead.ptr from rfl]
-      iapply node_unref_spec hprog xDead (parent := .null) (first := .null) (last := .null) (prev := .null) (next := .null)
-        (by change (1 : Int) ≥ 1; omega) ir1 ir0 $$ [HmX HX0 HX1 HX2 HX3 HX4 HX5 HX6 HX7 HX8] [Hpar' Hseg' HvarA HΦ]
-      · unfold HeapNode NodeFields
-        isplitl [HmX]; · iexact HmX
-        isplitr; · ipureintro; exact ⟨hvX, hidX, ir1, ir3, ir0⟩
-        · dsimp only [xDead]; rw [show (1 : Int) = x.refs from hrefs1.symm]
-          iframe HX0 HX1 HX2 HX3 HX4 HX5 HX6 HX7 HX8
-      · simp only [show xDead.refs = 1 from rfl, ↓reduceIte]
-        iintro _
-        dsimp only [finish, a1]; c11_cfg
-        iapply C11.IrisLogic.wp_transfer_ret_var a0 slA [] .unit [] destroyNodeFun
-          (.specified (.ptr xDead.ptr)) hfn0 rfl (by simp [a0, hdA]) $$ HvarA; iintro !>
-        c11_cfg
-        c11_val
-        iapply HΦ $$ [Hpar'] [Hseg']
-        · dsimp only [next', last', NodeEntry.ptr]; iexact Hpar'
-        · dsimp only [next', last', NodeEntry.ptr]; iexact Hseg'
+  c11_store HX2
+  c11_cfg; c11_store HX3
+  c11_cfg; c11_store HX4
+  c11_cfg; c11_store HX5
+  c11_cfg; c11_store HX6
+  c11_cfg; c11_store HX7
+  c11_cfg; c11_store HX8
+  -- Block 1: node_unref(n); (frees `x` since `x.refs = 1`)
+  c11_cfg
+  simp only [qNone_eq]
+  iapply wp_call1_ro a1 "node_unref" 3 nodeUnrefFun (tLdN 14) (.ofPtr (nodePtr x.aid tNode [])) _ [.stmt a1 (.next 0)] hlkU
+    hloadA rfl $$ HvarA [Hpar' Hseg' HmX HX0 HX1 HX2 HX3 HX4 HX5 HX6 HX7 HX8 HΦ]
+  iintro HvarA
+  have hblU := wp_bind_list (s := Stuckness.NotStuck) (E := ⊤) (Φ := Φ)
+    [C11.Frame.call a1, .stmt a1 (.next 0)]
+    (ExecExpr.bindParams 3 [(5, pNode, .ofPtr (nodePtr x.aid tNode []))] [] 4 [] [])
+  rw [C11.IrisLogic.plugList_bindParams] at hblU
+  simp only [nodeUnrefFun, sceneMemSafetyProg_fn_node_unref, qNone_eq, List.zip, List.map, List.zipWith] at hblU ⊢
+  iapply hblU
+  let xDead : NodeEntry := ⟨x.aid, x.am, x.id, 1, 3, 0, .null, .null⟩
+  rw [show nodePtr x.aid tNode [] = xDead.ptr from rfl]
+  iapply node_unref_spec hprog xDead (parent := .null) (first := .null) (last := .null) (prev := .null) (next := .null)
+    (by change (1 : Int) ≥ 1; omega) ir1 ir0 $$ [HmX HX0 HX1 HX2 HX3 HX4 HX5 HX6 HX7 HX8] [Hpar' Hseg' HvarA HΦ]
+  · unfold HeapNode NodeFields
+    isplitl [HmX]; · iexact HmX
+    isplitr; · ipureintro; exact ⟨hvX, hidX, ir1, ir3, ir0⟩
+    · simp only [xDead, nodeFldPtr, List.nil_append, pNode, Examples.Common.qNone, tNode] at *
+      rw [show (1 : Int) = x.refs from hrefs1.symm]
+      iframe HX0 HX1 HX2 HX3 HX4 HX5 HX6 HX7 HX8
+  · simp only [show xDead.refs = 1 from rfl, ↓reduceIte]
+    iintro _
+    dsimp only [finish, a1]
+    c11_pop_scope; c11_cfg; c11_return
+    c11_val
+    iapply HΦ $$ [Hpar'] [Hseg']
+    · dsimp only [next', last', NodeEntry.ptr]; iexact Hpar'
+    · dsimp only [next', last', NodeEntry.ptr]; iexact Hseg'
 
 -- -------------------------------------------------------------------------
 -- Spec 8: `scene_finish(struct Scene *s)` (drains and frees all nodes)
@@ -2952,34 +1811,21 @@ theorem scene_finish_spec (hprog : G.prog = sceneMemSafetyProg)
       WP (ExecExpr.bindParams 7 [(15, pScene, .ofPtr (C11.initialDeclaredPtr aidS tScene))] [] 1 [] [])
         @ Stuckness.NotStuck; ⊤ {{ Φ }} := by
   intro Φ
-  have hszPS8 : C11.sizeof G.prog.tagEnv pScene = 8 := by rw [hprog]; exact pScene_sizeof
-  have hencPS : C11.encodeObj G.prog.tagEnv pScene (.specified (.ptr (C11.initialDeclaredPtr aidS tScene))) =
-      some (C11.encodePtr (C11.initialDeclaredPtr aidS tScene)) := encodeObj_ptr_ok G.prog.tagEnv tScene _
-  have hlenPS : (C11.encodePtr (C11.initialDeclaredPtr aidS tScene)).length = 8 := C11.encodePtr_length _
-  have hrepPS : C11.Represents G.prog.tagEnv pScene (C11.encodePtr (C11.initialDeclaredPtr aidS tScene))
-      (.specified (.ptr (C11.initialDeclaredPtr aidS tScene))) :=
-    Examples.Common.represents_ptr_ok G.prog.tagEnv tScene _ hszPS8
   have hlkD : C11.lookupFunByName G.prog "destroy_node" = some (6, destroyNodeFun) := by rw [hprog]; rfl
   iintro Hinv HΦ
-  iapply C11.IrisLogic.wp_bindParams_cons_var 7 15 pScene (.ofPtr (C11.initialDeclaredPtr aidS tScene))
-    (.specified (.ptr (C11.initialDeclaredPtr aidS tScene))) [] [] 1 [] []
-    (C11.encodePtr _) rfl (by omega) hencPS (by omega) hrepPS
-  iintro !> %slP %⟨hdP, htP, _hroP⟩ HvarP
-  iapply wp_bindParams_nil_any 7 [(15, slP.aid)] 1 [] []
-  iintro !>
-  let a0 : Activation := ⟨some 7, [], [(15, slP.aid)]⟩
-  have hfn0 : a0.fn.bind (C11.lookupFunById G.prog) = some sceneFinishFun := by rw [hprog]; rfl
-  iapply wp_transfer_enter a0 1 17 sceneFinishFun sceneFinishFun.blocks[1] sceneFinishFun.scopes[0] [] hfn0 rfl rfl rfl rfl
-  iintro !>
-  simp only [sceneFinishFun, sceneMemSafetyProg_fn_scene_finish, List.getElem_cons_zero]
-  c11_step; c11_step
-  let a1 : Activation := ⟨some 7, [⟨17, []⟩], [(15, slP.aid)]⟩
+  c11_bind_params [HvarP]
+  rename_i aid_15
+  c11_step
+  c11_alloc_locals
+  c11_step
+  let slP : C11.IrisLogic.Slot := ⟨15, aid_15, pScene, false⟩
+  let a1 : Activation := ⟨some 7, [⟨17, []⟩], [(15, aid_15)]⟩
   have hfn1 : a1.fn.bind (C11.lookupFunById G.prog) = some sceneFinishFun := by rw [hprog]; rfl
   have hloadS1 : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1 (tLdS 15)
       (.ofPtr (C11.initialDeclaredPtr aidS tScene))
-      (C11.IrisLogic.Var slP (.specified (.ptr (C11.initialDeclaredPtr aidS tScene)))) := by
-    simpa only [hdP] using C11.IrisLogic.roEval_load_var_ptr a1 slP qNone tScene
-      (C11.initialDeclaredPtr aidS tScene) sceneFinishFun htP hfn1 (by rw [hdP]; rfl) (by rw [hdP]; rfl)
+      (C11.IrisLogic.Var slP (.specified (.ptr (C11.initialDeclaredPtr aidS tScene)))) :=
+    C11.IrisLogic.roEval_load_var_ptr a1 slP qNone tScene
+      (C11.initialDeclaredPtr aidS tScene) sceneFinishFun rfl hfn1 rfl rfl
   let I : IProp GF :=
     iprop(C11.IrisLogic.Var slP (.specified (.ptr (C11.initialDeclaredPtr aidS tScene))) ∗
           (∃ ys : List NodeEntry, SceneInv aidS amS ys) ∗
@@ -2993,142 +1839,100 @@ theorem scene_finish_spec (hprog : G.prog = sceneMemSafetyProg)
     icases NodeFields_elim $$ Hroot with ⟨%⟨hvS, hidS, hrefsS, hstS, hactS⟩, HR0, HR1, HR2, HR3, HR4, HR5, HR6, HR7, HR8⟩
     iapply wp_stmt_branch a1 1 2 0 _ [] sceneFinishFun sceneFinishFun.blocks[1] hfn1 rfl rfl; iintro !>
     simp only [qNone_eq]
-    iapply wp_expr_ro a1 _ [.stmt a1 (.branch 2 0)]
-    iapply C11.IrisLogic.wpΔ_step_det_pure rfl (by intro r h; cases h) (fun _ _ _ => rfl); iintro !>
-    have hb := C11.IrisLogic.wpΔ_bind_frame (GF := GF) (E := ⊤) (δ := C11.Bound.readOnly)
-      (Φ := fun v => iprop(WP (finish v [.stmt a1 (.branch 2 0)]) @ Stuckness.NotStuck; ⊤ {{ Φ }}))
-      (.expr a1 (.ptrCmpJoin .ne))
-      (ExecExpr.unseqInit (.expr a1 (.load pNode (tNf (tRoot (tLdS 15)) "first_child")) []) (.expr a1 (.convPtr tNode tNullN) []) [])
-    dsimp only [plug, ExecExpr.unseqInit, List.nil_append, tNullN, pNode, pScene, tNode, tLdS, tRoot, tNf, Val.ofPtr] at hb ⊢
-    iapply hb
-    icases wpt_split $$ HR5 with ⟨%hroR5, HpR5⟩
-    have hu := wp_unseq (GF := GF) (E := ⊤) (δ1 := C11.Bound.readOnly) (δ2 := C11.Bound.readOnly)
-      (e1 := .expr a1 (.load pNode (tNf (tRoot (tLdS 15)) "first_child")) []) (e2 := .expr a1 (.convPtr tNode tNullN) [])
-      (Φ1 := fun v => iprop(⌜v = .ofPtr first⌝ ∗
-        C11.IrisLogic.Var slP (.specified (.ptr (C11.initialDeclaredPtr aidS tScene))) ∗
-        Slice aidS 0 1 amS (.declared tScene) (encodeInt tInt 0) ∗
-        PointsTo amS (.declared tScene) (nodeFldPtr aidS tScene [.field 0] 5) pNode 1 (.specified (.ptr first))))
-      (Φ2 := fun v => iprop(⌜v = .ofPtr .null⌝))
-      (Ψ := fun v => iprop(C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly ⊤
-        (ExecExpr.resume (.expr a1 (.ptrCmpJoin .ne)) v [])
-        (fun v => iprop(WP (finish v [.stmt a1 (.branch 2 0)]) @ Stuckness.NotStuck; ⊤ {{ Φ }}))))
-      boundIndep_readOnly (by simp [C11.hasActiveCall])
-    rw [bound_readOnly_union] at hu; dsimp only [ExecExpr.unseqInit, tNullN, Val.ofPtr, pNode, pScene, tNode, tLdS, tRoot, tNf] at hu
-    iapply hu $$ [HvarP HR0 HpR5] [] [IH HR1 HR2 HR3 HR4 HR6 HR7 HR8 Hseg HΦ]
-    · rw [show "first_child" = nodeFldName 5 from rfl]
-      iapply load_scene_root_fld_ptr_ro hprog (did := 15) hvS 5 (by decide) first 0 (encodeInt tInt 0) hne0 hloadS1
-        $$ HvarP HR0 HpR5
-      iintro HvarP HR0 HpR5; isplitr; · ipureintro; rfl
-      · iframe HvarP HR0 HpR5
-    · rw [show Val.loaded (.specified (.ptr .null)) = Val.ofPtr .null from rfl]; iapply wpΔ_convNull_ro; ipureintro; rfl
-    · iintro %v1 %v2 ⟨%hv1, HvarP, HR0, HpR5⟩ %hv2; subst hv1 hv2
-      ihave HR5 : WritablePointsTo amS (.declared tScene) (nodeFldPtr aidS tScene [.field 0] 5) pNode 1 (.specified (.ptr first)) $$ [HpR5]
-      · unfold WritablePointsTo; isplitr; · ipureintro; exact hroR5
-        · iexact HpR5
-      cases ys with
-      | nil =>
-        icases DLLSeg_nil_elim $$ Hseg with %⟨hf_eq, hl_eq⟩
-        subst hf_eq hl_eq
-        iapply C11.IrisLogic.wpΔ_step_det_pure rfl (by intro r h; cases h) (fun σ _ _ => by
-          simp [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, C11.ptrCmp, finish]; rfl)
-        iintro !>; iapply C11.IrisLogic.wpΔ_val; dsimp only [finish]
-        iapply wp_resume_branch_false a1 2 0 (.ofInt tInt 0) [] (fun _ => rfl); iintro !>
-        iapply wp_transfer_pop_empty a1 17 [] (.block 0) [] sceneFinishFun [] hfn1 rfl rfl (Nat.zero_lt_one); iintro !>
-        c11_cfg
-        iapply C11.IrisLogic.wp_transfer_ret_var a0 slP [] .unit [] sceneFinishFun
-          (.specified (.ptr (C11.initialDeclaredPtr aidS tScene))) hfn0 rfl (by simp [a0, hdP]) $$ HvarP; iintro !>
-        c11_cfg
-        c11_val
-        iapply HΦ
-        dsimp only [SceneInv, NodeFields, DLLSeg]
-        iexists .null, .null
-        isplitr; · ipureintro; simp
-        · isplitl [HR0 HR1 HR2 HR3 HR4 HR5 HR6 HR7 HR8]
-          · isplitr; · ipureintro; exact ⟨hvS, hidS, hrefsS, hstS, hactS⟩
-            · iframe HR0 HR1 HR2 HR3 HR4 HR5 HR6 HR7 HR8
-          · ipureintro; exact ⟨rfl, rfl⟩
-      | cons x rest =>
-        icases DLLSeg_cons_elim $$ Hseg with ⟨%hf_eq, %nxt, HX, Hrest⟩
-        subst hf_eq
-        icases HeapNode_elim $$ HX with ⟨HmX, %⟨hvX, hidX, hrefsX, hstX, hactX⟩, HX0, HX1, HX2, HX3, HX4, HX5, HX6, HX7, HX8⟩
-        have hneX0 : (encodeInt tInt x.id).length > 0 := by rw [encodeInt_length]; decide
-        have hcmp1 := nodePtr_cmp_null hprog (aid := x.aid) hvX .ne (.inr rfl)
-        iapply C11.IrisLogic.wpΔ_step_det_slice hneX0 rfl (by intro r h; cases h) (fun σ hp _ hreq => by
-          have hc' := hcmp1 σ.mem hreq
-          change C11.ptrCmp G.prog.tagEnv σ.mem .ne x.ptr .null = .ok 1 at hc'
-          simp [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, hp, hc', finish]; rfl) $$ HX0
-        iintro !> HX0; iapply C11.IrisLogic.wpΔ_val; dsimp only [finish]
-        iapply wp_resume_branch_true a1 2 0 (.ofInt tInt 1) [] (fun _ => rfl); iintro !>
-        -- Block 2: destroy_node(s->root.first_child); (inside empty scope 18)
-        let a1t : Activation := { a1 with scopes := ⟨18, []⟩ :: a1.scopes }
-        have hfn1t : a1t.fn.bind (C11.lookupFunById G.prog) = some sceneFinishFun := hfn1
-        have hloadS1t : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1t (tLdS 15)
-            (.ofPtr (C11.initialDeclaredPtr aidS tScene))
-            (C11.IrisLogic.Var slP (.specified (.ptr (C11.initialDeclaredPtr aidS tScene)))) := by
-          simpa only [hdP] using C11.IrisLogic.roEval_load_var_ptr a1t slP qNone tScene
-            (C11.initialDeclaredPtr aidS tScene) sceneFinishFun htP hfn1t (by rw [hdP]; rfl) (by rw [hdP]; rfl)
-        iapply wp_transfer_enter_empty a1 2 18 sceneFinishFun sceneFinishFun.blocks[2] sceneFinishFun.scopes[1] [] hfn1 rfl rfl rfl rfl rfl; iintro !> !>
-        c11_cfg
-        icases wpt_split $$ HR5 with ⟨%hroR5', HpR5⟩
-        simp only [qNone_eq]
-        iapply wp_call1_ro a1t "destroy_node" 6 destroyNodeFun
-          (.load pNode (tNf (tRoot (tLdS 15)) "first_child")) (.ofPtr x.ptr)
-          iprop(C11.IrisLogic.Var slP (.specified (.ptr (C11.initialDeclaredPtr aidS tScene))) ∗
-                Slice aidS 0 1 amS (.declared tScene) (encodeInt tInt 0) ∗
-                PointsTo amS (.declared tScene) (nodeFldPtr aidS tScene [.field 0] 5) pNode 1 (.specified (.ptr x.ptr)))
-          [.stmt a1t (.next 1)] hlkD
-          (by iintro ⟨HvarP', HR0', HpR5'⟩
-              rw [show "first_child" = nodeFldName 5 from rfl]
-              iapply load_scene_root_fld_ptr_ro hprog (did := 15) hvS 5 (by decide) x.ptr 0 (encodeInt tInt 0) hne0 hloadS1t
-                $$ HvarP' HR0' HpR5'
-              iintro HvarP' HR0' HpR5'; isplitr; · ipureintro; rfl
-              · iframe HvarP' HR0' HpR5') rfl
-          $$ [HvarP HR0 HpR5] [IH HR1 HR2 HR3 HR4 HR6 HR7 HR8 HmX HX0 HX1 HX2 HX3 HX4 HX5 HX6 HX7 HX8 Hrest HΦ]
-        · iframe HvarP HR0 HpR5
-        · iintro ⟨HvarP, HR0, HpR5⟩
-          ihave HR5 : WritablePointsTo amS (.declared tScene) (nodeFldPtr aidS tScene [.field 0] 5) pNode 1 (.specified (.ptr x.ptr)) $$ [HpR5]
-          · unfold WritablePointsTo; isplitr; · ipureintro; exact hroR5'
-            · iexact HpR5
-          have hblD := wp_bind_list (s := Stuckness.NotStuck) (E := ⊤) (Φ := Φ)
-            [C11.Frame.call a1t, .stmt a1t (.next 1)]
-            (ExecExpr.bindParams 6 [(14, pNode, .ofPtr x.ptr)] [] 9 [] [])
-          rw [C11.IrisLogic.plugList_bindParams] at hblD
-          simp only [destroyNodeFun, sceneMemSafetyProg_fn_destroy_node, qNone_eq, List.zip, List.map, List.zipWith] at hblD ⊢
-          iapply hblD
-          have hx_ref1 : x.refs = 1 := hallRefs x (by simp)
-          iapply destroy_node_spec hprog x rest hx_ref1
-            $$ [HR0 HR1 HR2 HR3 HR4 HR5 HR6 HR7 HR8] [HmX HX0 HX1 HX2 HX3 HX4 HX5 HX6 HX7 HX8 Hrest] [IH HvarP HΦ]
-          · unfold NodeFields
-            isplitr; · ipureintro; exact ⟨hvS, hidS, hrefsS, hstS, hactS⟩
-            · iframe HR0 HR1 HR2 HR3 HR4 HR5 HR6 HR7 HR8
-          · dsimp only [DLLSeg]
-            isplitr; · ipureintro; rfl
-            · iexists nxt
-              isplitl [HmX HX0 HX1 HX2 HX3 HX4 HX5 HX6 HX7 HX8]
-              · unfold HeapNode NodeFields
-                isplitl [HmX]; · iexact HmX
-                isplitr; · ipureintro; exact ⟨hvX, hidX, hrefsX, hstX, hactX⟩
-                · iframe HX0 HX1 HX2 HX3 HX4 HX5 HX6 HX7 HX8
-              · iexact Hrest
-          · iintro Hroot' Hrest'
-            dsimp only [finish, a1t, a1]; c11_step; c11_step; c11_step; c11_step
-            iapply IH
-            isplitl [HvarP]; · iexact HvarP
-            isplitl [Hroot' Hrest']
-            · iexists rest
-              unfold SceneInv
-              cases rest with
-              | nil =>
-                iexists .null, .null
-                isplitr; · ipureintro; simp
-                · isplitl [Hroot']; · iexact Hroot'
-                  · iexact Hrest'
-              | cons y tail =>
-                iexists y.ptr, last
-                isplitr; · ipureintro; intro z hz; exact hallRefs z (by simp [hz])
-                · isplitl [Hroot']; · iexact Hroot'
-                  · iexact Hrest'
-            · iexact HΦ
+    cases ys with
+    | nil =>
+      icases DLLSeg_nil_elim $$ Hseg with %⟨hf_eq, hl_eq⟩
+      subst hf_eq hl_eq
+      c11_eval
+      iapply wp_resume_branch_false a1 2 0 (.ofInt tInt 0) [] (fun _ => rfl); iintro !>
+      dsimp only [a1]
+      c11_pop_scope; c11_cfg; c11_return; c11_val
+      iapply HΦ
+      dsimp only [SceneInv, NodeFields, DLLSeg]
+      iexists .null, .null
+      isplitr; · ipureintro; simp
+      · isplitl [HR0 HR1 HR2 HR3 HR4 HR5 HR6 HR7 HR8]
+        · isplitr; · ipureintro; exact ⟨hvS, hidS, hrefsS, hstS, hactS⟩
+          · iframe HR0 HR1 HR2 HR3 HR4 HR5 HR6 HR7 HR8
+        · ipureintro; exact ⟨rfl, rfl⟩
+    | cons x rest =>
+      icases DLLSeg_cons_elim $$ Hseg with ⟨%hf_eq, %nxt, HX, Hrest⟩
+      subst hf_eq
+      icases HeapNode_elim $$ HX with ⟨HmX, %⟨hvX, hidX, hrefsX, hstX, hactX⟩, HX0, HX1, HX2, HX3, HX4, HX5, HX6, HX7, HX8⟩
+      dsimp only [NodeEntry.ptr] at *
+      c11_eval
+      iapply wp_resume_branch_true a1 2 0 (.ofInt tInt 1) [] (fun _ => rfl); iintro !>
+      -- Block 2: destroy_node(s->root.first_child); (inside empty scope 18)
+      let a1t : Activation := { a1 with scopes := ⟨18, []⟩ :: a1.scopes }
+      have hfn1t : a1t.fn.bind (C11.lookupFunById G.prog) = some sceneFinishFun := hfn1
+      have hloadS1t : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1t (tLdS 15)
+          (.ofPtr (C11.initialDeclaredPtr aidS tScene))
+          (C11.IrisLogic.Var slP (.specified (.ptr (C11.initialDeclaredPtr aidS tScene)))) :=
+        C11.IrisLogic.roEval_load_var_ptr a1t slP qNone tScene
+          (C11.initialDeclaredPtr aidS tScene) sceneFinishFun rfl hfn1t rfl rfl
+      iapply wp_transfer_enter_empty a1 2 18 sceneFinishFun sceneFinishFun.blocks[2] sceneFinishFun.scopes[1] [] hfn1 rfl rfl rfl rfl rfl; iintro !> !>
+      c11_cfg
+      icases wpt_split $$ HR5 with ⟨%hroR5', HpR5⟩
+      simp only [qNone_eq]
+      iapply wp_call1_ro a1t "destroy_node" 6 destroyNodeFun
+        (.load pNode (tNf (tRoot (tLdS 15)) "first_child")) (.ofPtr x.ptr)
+        iprop(C11.IrisLogic.Var slP (.specified (.ptr (C11.initialDeclaredPtr aidS tScene))) ∗
+              Slice aidS 0 1 amS (.declared tScene) (encodeInt tInt 0) ∗
+              PointsTo amS (.declared tScene) (nodeFldPtr aidS tScene [.field 0] 5) pNode 1 (.specified (.ptr x.ptr)))
+        [.stmt a1t (.next 1)] hlkD
+        (by iintro ⟨HvarP', HR0', HpR5'⟩
+            rw [show "first_child" = nodeFldName 5 from rfl]
+            iapply load_scene_root_fld_ptr_ro hprog (did := 15) hvS 5 (by decide) x.ptr 0 (encodeInt tInt 0) hne0 hloadS1t
+              $$ HvarP' HR0' HpR5'
+            iintro HvarP' HR0' HpR5'; isplitr; · ipureintro; rfl
+            · iframe HvarP' HR0' HpR5') rfl
+        $$ [HvarP HR0 HpR5] [IH HR1 HR2 HR3 HR4 HR6 HR7 HR8 HmX HX0 HX1 HX2 HX3 HX4 HX5 HX6 HX7 HX8 Hrest HΦ]
+      · simp only [NodeEntry.ptr, pNode, Examples.Common.qNone, tNode] at *
+        iframe HvarP HR0 HpR5
+      · iintro ⟨HvarP, HR0, HpR5⟩
+        ihave HR5 : WritablePointsTo amS (.declared tScene) (nodeFldPtr aidS tScene [.field 0] 5) pNode 1 (.specified (.ptr x.ptr)) $$ [HpR5]
+        · unfold WritablePointsTo; isplitr; · ipureintro; exact hroR5'
+          · iexact HpR5
+        have hblD := wp_bind_list (s := Stuckness.NotStuck) (E := ⊤) (Φ := Φ)
+          [C11.Frame.call a1t, .stmt a1t (.next 1)]
+          (ExecExpr.bindParams 6 [(14, pNode, .ofPtr x.ptr)] [] 9 [] [])
+        rw [C11.IrisLogic.plugList_bindParams] at hblD
+        simp only [destroyNodeFun, sceneMemSafetyProg_fn_destroy_node, qNone_eq, List.zip, List.map, List.zipWith] at hblD ⊢
+        iapply hblD
+        have hx_ref1 : x.refs = 1 := hallRefs x (by simp)
+        iapply destroy_node_spec hprog x rest hx_ref1
+          $$ [HR0 HR1 HR2 HR3 HR4 HR5 HR6 HR7 HR8] [HmX HX0 HX1 HX2 HX3 HX4 HX5 HX6 HX7 HX8 Hrest] [IH HvarP HΦ]
+        · unfold NodeFields
+          isplitr; · ipureintro; exact ⟨hvS, hidS, hrefsS, hstS, hactS⟩
+          · iframe HR0 HR1 HR2 HR3 HR4 HR5 HR6 HR7 HR8
+        · dsimp only [DLLSeg]
+          isplitr; · ipureintro; rfl
+          · iexists nxt
+            isplitl [HmX HX0 HX1 HX2 HX3 HX4 HX5 HX6 HX7 HX8]
+            · unfold HeapNode NodeFields
+              isplitl [HmX]; · simp only [NodeEntry.ptr]; iexact HmX
+              isplitr; · ipureintro; exact ⟨hvX, hidX, hrefsX, hstX, hactX⟩
+              · iframe HX0 HX1 HX2 HX3 HX4 HX5 HX6 HX7 HX8
+            · simp only [NodeEntry.ptr]; iexact Hrest
+        · iintro Hroot' Hrest'
+          dsimp only [finish, a1t, a1]; c11_step; c11_step; c11_step; c11_step
+          iapply IH
+          isplitl [HvarP]; · iexact HvarP
+          isplitl [Hroot' Hrest']
+          · iexists rest
+            unfold SceneInv
+            cases rest with
+            | nil =>
+              iexists .null, .null
+              isplitr; · ipureintro; simp
+              · isplitl [Hroot']; · iexact Hroot'
+                · iexact Hrest'
+            | cons y tail =>
+              iexists y.ptr, last
+              isplitr; · ipureintro; intro z hz; exact hallRefs z (by simp [hz])
+              · isplitl [Hroot']; · iexact Hroot'
+                · iexact Hrest'
+          · iexact HΦ
   iapply C11.IrisLogic.wp_header 1 a1 I hstep_inv
   dsimp only [I]
   iframe HvarP HΦ
@@ -3166,111 +1970,24 @@ theorem scene_mem_safety_main_wp {GF : BundledGFunctors} {hlc : HasLC} [G : C11G
   have hfn0 : a0.fn.bind (C11.lookupFunById G.prog) = some sceneMainFun := by rw [hprog]; rfl
   iapply wp_transfer_enter a0 14 19 sceneMainFun sceneMainFun.blocks[14] sceneMainFun.scopes[0] [kOut] hfn0 rfl rfl rfl rfl; iintro !>
   simp only [sceneMainFun, sceneMemSafetyProg_fn_main, List.getElem_cons_zero, qNone_eq, tInt_eq]
-  iapply C11.IrisLogic.wp_enterScope_cons_raw a0 19 16 tScene [(17, .int tInt), (18, pNode), (19, pNode)] [] (.block 14) [kOut] (by omega)
-  iintro !> %slS %⟨hdS, htS, hroS⟩ HvarS
-  iapply C11.IrisLogic.wp_enterScope_cons_raw a0 19 17 (.int tInt) [(18, pNode), (19, pNode)] [(16, slS.aid)] (.block 14) [kOut] (by omega)
-  iintro !> %slC %⟨hdC, htC, hroC⟩ HvarC
-  iapply C11.IrisLogic.wp_enterScope_cons_raw a0 19 18 pNode [(19, pNode)] [(17, slC.aid), (16, slS.aid)] (.block 14) [kOut] (by omega)
-  iintro !> %slA %⟨hdA, htA, hroA⟩ HvarA
-  iapply C11.IrisLogic.wp_enterScope_cons_raw a0 19 19 pNode [] [(18, slA.aid), (17, slC.aid), (16, slS.aid)] (.block 14) [kOut] (by omega)
-  iintro !> %slB %⟨hdB, htB, hroB⟩ HvarB
-  simp only [List.contains_nil] at hroS hroC hroA hroB
+  c11_alloc_locals [HvarS, HvarC, HvarA, HvarB]
+  rename_i aid_16 aid_17 aid_18 aid_19
+  dsimp only [a0]
   c11_cfg
-  let a1 : Activation := ⟨some 8, [⟨19, [(19, slB.aid), (18, slA.aid), (17, slC.aid), (16, slS.aid)]⟩], []⟩
+  let slS : C11.IrisLogic.Slot := ⟨16, aid_16, tScene, false⟩
+  let slC : C11.IrisLogic.Slot := ⟨17, aid_17, .int tInt, false⟩
+  let slA : C11.IrisLogic.Slot := ⟨18, aid_18, pNode, false⟩
+  let slB : C11.IrisLogic.Slot := ⟨19, aid_19, pNode, false⟩
+  let a1 : Activation := ⟨some 8, [⟨19, [(19, aid_19), (18, aid_18), (17, aid_17), (16, aid_16)]⟩], []⟩
   have hfn1 : a1.fn.bind (C11.lookupFunById G.prog) = some sceneMainFun := by rw [hprog]; rfl
   let amS : AllocMeta := slS.meta G.prog.tagEnv
-  have horigS : amS.origin = .declared tScene := by simp [amS, C11.IrisLogic.Slot.meta, htS]
+  have horigS : amS.origin = .declared tScene := by simp [amS, C11.IrisLogic.Slot.meta, slS]
   have hdurS : amS.duration = .automatic := rfl
-  have hszS56' : amS.size = 56 := by simp [amS, C11.IrisLogic.Slot.meta, htS, hszS56]
-  have halS8' : amS.align = 8 := by simp [amS, C11.IrisLogic.Slot.meta, htS, halS8]
-  have hroS' : amS.readOnly = false := hroS
+  have hszS56' : amS.size = 56 := by simp [amS, C11.IrisLogic.Slot.meta, slS, hszS56]
+  have halS8' : amS.align = 8 := by simp [amS, C11.IrisLogic.Slot.meta, slS, halS8]
+  have hroS' : amS.readOnly = false := rfl
   have hvS : NodeOriginValid tScene [.field 0] (.declared tScene) amS :=
     .inr ⟨rfl, rfl, rfl, horigS, hdurS, hszS56', halS8', hroS'⟩
-  have hncC : ∀ a' dom idx, C11.initialDeclaredPtr slC.aid (.int tInt) = .obj a' dom idx →
-      C11.pathIsConst G.prog.tagEnv (slC.meta G.prog.tagEnv).origin (C11.accessPathOf dom idx) = false := by
-    intro a' dom idx heq; dsimp only [C11.initialDeclaredPtr] at heq; cases heq
-    rw [show (slC.meta G.prog.tagEnv).origin = .declared (.int tInt) by simp [C11.IrisLogic.Slot.meta, htC],
-      show G.prog.tagEnv = sceneTagEnv by rw [hprog]]; decide
-  have heffC : ∀ (σ₁ : State) a' dom idx off', C11.initialDeclaredPtr slC.aid (.int tInt) = .obj a' dom idx →
-      (∃ di, C11.resolveDomain G.prog.tagEnv dom = some di ∧ off' = di.base + idx * di.stride) →
-      σ₁.mem.effective.get? a' = some (.declared (.int tInt)) →
-      C11.checkEffectiveWrite G.prog.tagEnv G.cfg.strictAliasing σ₁.mem a' (slC.meta G.prog.tagEnv)
-        (C11.accessPathOf dom idx) off' (.int tInt) = .ok (.declared (.int tInt)) := by
-    intro σ₁ a' dom idx off' heq ⟨di, hdom, hoff⟩ he
-    dsimp only [C11.initialDeclaredPtr] at heq; cases heq
-    have htag : G.prog.tagEnv = sceneTagEnv := by rw [hprog]
-    rw [htag] at hdom ⊢
-    have hd : C11.resolveDomain sceneTagEnv (.single (.int tInt) []) = some ⟨0, .int tInt, 4, 1⟩ := by decide
-    rw [hd] at hdom; injection hdom with hdi; subst hdi; simp at hoff; subst hoff
-    unfold C11.checkEffectiveWrite; rw [he, show C11.isCharacterType (.int tInt) = false by decide]
-    cases G.cfg.strictAliasing <;> simp [C11.accessPathOf, show C11.resolveEffSubobj sceneTagEnv (.int tInt) [] 0 (.int tInt) = true by decide]
-  have hloadC1 : ∀ n : Int, ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1 (tLdI 17) (.ofInt tInt n)
-      (C11.IrisLogic.Var slC (.specified (.int tInt n))) := fun n => by
-    simpa only [hdC] using C11.IrisLogic.roEval_load_var_int a1 slC tInt n
-      sceneMainFun htC hfn1 (by rw [hdC]; rfl) (by rw [hdC]; rfl)
-  -- Local helper: `count = count + 1;` inside an activation `ax` extending `a1`.
-  have incCount : ∀ (ax : Activation) (pc' : BlockId) (ks' : List Frame) (c : Int)
-      (hfnx : ax.fn.bind (C11.lookupFunById G.prog) = some sceneMainFun)
-      (hslotCx : C11.lookupSlot ax 17 = some slC.aid)
-      (hc_r : C11.inRange tInt c = true) (hcp1_r : C11.inRange tInt (c + 1) = true),
-      C11.IrisLogic.Var (GF := GF) slC (.specified (.int tInt c)) -∗
-      (C11.IrisLogic.Var slC (.specified (.int tInt (c + 1))) -∗
-        WP (ExecExpr.transfer ax (.block pc') ks') @ Stuckness.NotStuck; ⊤ {{ Φ }}) -∗
-      WP (ExecExpr.expr ax (.store (.int tInt) (.localAddr 17) (.binOp .add tInt (tLdI 17) (tIntV 1)))
-        (.stmt ax (.next pc') :: ks')) @ Stuckness.NotStuck; ⊤ {{ Φ }} := by
-    intro ax pc' ks' c hfnx hslotCx hc_r hcp1_r
-    iintro HvarC Hk
-    have hopenC := (C11.IrisLogic.var_open_writable (GF := GF) (sl := slC) (v := .specified (.int tInt c)) hroC).mp
-    simp only [C11.IrisLogic.Slot.place, htC] at hopenC
-    icases hopenC $$ HvarC with ⟨HlC, HwrC⟩
-    icases (show C11.IrisLogic.Writable (GF := GF)
-        ⟨C11.initialDeclaredPtr slC.aid (.int tInt), slC.meta G.prog.tagEnv, .declared (.int tInt)⟩
-        (.int tInt) (.specified (.int tInt c)) ⊢
-          iprop(⌜C11.IrisLogic.StoreOK G.prog.tagEnv G.cfg.strictAliasing
-              ⟨C11.initialDeclaredPtr slC.aid (.int tInt), slC.meta G.prog.tagEnv, .declared (.int tInt)⟩ (.int tInt)⌝ ∗
-            WritablePointsTo (slC.meta G.prog.tagEnv) (.declared (.int tInt))
-              (C11.initialDeclaredPtr slC.aid (.int tInt)) (.int tInt) 1 (.specified (.int tInt c)))
-        from by unfold C11.IrisLogic.Writable; exact .rfl) $$ HwrC with ⟨%hsokC, HwC⟩
-    have hloadCpt : ∀ n : Int, ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ ax (tLdI 17) (.ofInt tInt n)
-        (PointsTo (slC.meta G.prog.tagEnv) (.declared (.int tInt))
-          (C11.initialDeclaredPtr slC.aid (.int tInt)) (.int tInt) 1 (.specified (.int tInt n))) := fun n => by
-      have h := C11.IrisLogic.roEval_load_local_pt_int (GF := GF) (E := ⊤) ax slC tInt 1 n
-        sceneMainFun htC hfnx (by rw [hdC]; exact hslotCx) (by rw [hdC]; rfl)
-      simp only [C11.IrisLogic.Slot.place, htC, hdC] at h
-      exact h
-    iapply wp_store_self_ro ax (slC.meta G.prog.tagEnv) (.declared (.int tInt))
-      (C11.initialDeclaredPtr slC.aid (.int tInt)) (.int tInt)
-      (.specified (.int tInt c)) (.specified (.int tInt (c + 1))) (encodeInt tInt (c + 1))
-      (.localAddr 17) (.binOp .add tInt (tLdI 17) (tIntV 1)) (.stmt ax (.next pc') :: ks') iprop(True)
-      hncC (encodeObj_int_ok G.prog.tagEnv (c + 1) hcp1_r)
-      (by rw [hprog]; exact (encodeInt_length tInt (c + 1)).trans int_sizeof_s.symm)
-      (by rw [hprog]; exact represents_int_ok sceneTagEnv (c + 1) hcp1_r)
-      heffC $$ [] HwC [] [] [HlC Hk]
-    · itrivial
-    · iapply wpΔ_localAddr_ro ax 17 sceneMainFun slC.aid (.int tInt) hfnx hslotCx rfl; ipureintro; rfl
-    · iintro _ HwC'
-      icases wpt_split $$ HwC' with ⟨_, HpC'⟩
-      iapply wpΔ_binOp_ro ax .add tInt _ _ (.ofInt tInt c) (.ofInt tInt 1) (.ofInt tInt (c + 1)) _ iprop(True)
-        (evalTermBinOp_add_int c 1 hc_r ir1 hcp1_r) $$ HpC' [] [] [] []
-      · itrivial
-      · iintro Hp; iapply hloadCpt c $$ Hp
-      · iintro _; iapply wpΔ_val_ro; isplitr; · ipureintro; rfl
-        · itrivial
-      · iintro Hp _; isplitr; · ipureintro; rfl
-        · isplitr; · itrivial
-          · unfold WritablePointsTo; isplitr; · ipureintro; exact hroC
-            · iexact Hp
-    · iintro _ HwC'
-      icases wpt_split $$ HwC' with ⟨_, HpC'⟩
-      dsimp only [finish]; c11_cfg
-      iapply Hk
-      have hcloseC := (C11.IrisLogic.var_open_writable (GF := GF) (sl := slC) (v := .specified (.int tInt (c + 1))) hroC).mpr
-      simp only [C11.IrisLogic.Slot.place, htC] at hcloseC
-      iapply hcloseC; iframe HlC
-      unfold C11.IrisLogic.Writable WritablePointsTo
-      isplitr; · ipureintro; exact hsokC
-      isplitr; · ipureintro; exact hroC
-      · iexact HpC'
   -- Shared epilogue (blocks 2..0): scene_finish(&s); return count;
   have afterB : ∀ (xs2 : List NodeEntry) (c2 : Int) (pA_v pB_v : PtrVal),
       (c2 = 0 ∨ c2 = 1 ∨ c2 = 2) →
@@ -3281,6 +1998,7 @@ theorem scene_mem_safety_main_wp {GF : BundledGFunctors} {hlc : HasLC} [G : C11G
       C11.IrisLogic.Var (GF := GF) slB (.specified (.ptr pB_v)) -∗
       WP (ExecExpr.transfer a1 (.block 2) [kOut]) @ Stuckness.NotStuck; ⊤ {{ Φ }} := by
     intro xs2 c2 pA_v pB_v hc2
+    have hc2_r : C11.inRange tInt c2 = true := by rcases hc2 with rfl | rfl | rfl <;> decide
     iintro Hinv HlS HvarC HvarA HvarB
     c11_cfg
     iapply wp_call1_ro a1 "scene_finish" 7 sceneFinishFun (.localAddr 16)
@@ -3300,36 +2018,20 @@ theorem scene_mem_safety_main_wp {GF : BundledGFunctors} {hlc : HasLC} [G : C11G
       iintro HinvEmpty
       dsimp only [finish]; c11_cfg
       -- Block 1: return count;
-      iapply wp_expr_ro a1 _ [.stmt a1 .ret, kOut]
-      iapply C11.IrisLogic.wpΔ_wand $$ [HvarC] [HinvEmpty HlS HvarA HvarB]
-      · iapply hloadC1 c2 $$ HvarC
-      · iintro %v ⟨%hv, HvarC⟩; subst hv; dsimp only [finish]
-        c11_cfg
-        iapply C11.IrisLogic.wp_transfer_pop_var a1 19 slB [(18, slA.aid), (17, slC.aid), (16, slS.aid)] []
-          (.ret (.ofInt tInt c2)) [kOut] sceneMainFun [] (.specified (.ptr pB_v))
-          hfn1 (by simp [a1, hdB]) rfl (by simp [a1, C11.commonPrefixLen]) $$ HvarB; iintro !>
-        iapply C11.IrisLogic.wp_transfer_pop_var ⟨some 8, [⟨19, [(18, slA.aid), (17, slC.aid), (16, slS.aid)]⟩], []⟩
-          19 slA [(17, slC.aid), (16, slS.aid)] [] (.ret (.ofInt tInt c2)) [kOut] sceneMainFun [] (.specified (.ptr pA_v))
-          hfn1 (by simp [hdA]) rfl (by simp [C11.commonPrefixLen]) $$ HvarA; iintro !>
-        iapply C11.IrisLogic.wp_transfer_pop_var ⟨some 8, [⟨19, [(17, slC.aid), (16, slS.aid)]⟩], []⟩
-          19 slC [(16, slS.aid)] [] (.ret (.ofInt tInt c2)) [kOut] sceneMainFun [] (.specified (.int tInt c2))
-          hfn1 (by simp [hdC]) rfl (by simp [C11.commonPrefixLen]) $$ HvarC; iintro !>
-        icases SceneInv_elim $$ HinvEmpty with ⟨%f0, %l0, _, Hroot0, _⟩
-        have hsaS := C11.IrisLogic.slotLife_to_stackAlloc (GF := GF) (sl := slS)
-        simp only [htS] at hsaS
-        iapply wp_transfer_pop_slot ⟨some 8, [⟨19, [(16, slS.aid)]⟩], []⟩ 19 16 slS.aid [] []
-          (.ret (.ofInt tInt c2)) [kOut] sceneMainFun [] tScene amS (.declared tScene) (by omega)
-          hfn1 rfl rfl (by simp [C11.commonPrefixLen]) $$ [HlS] [Hroot0]
-        · iapply hsaS $$ HlS
-        · iapply nodeFields_to_fullBlock hprog $$ Hroot0
-        · iintro !>
-          dsimp only [kOut]
-          c11_pures
-          ipureintro
-          rcases hc2 with rfl | rfl | rfl
-          · exact .inl rfl
-          · exact .inr (.inl rfl)
-          · exact .inr (.inr rfl)
+      c11_eval; c11_cfg; dsimp only [a1, kOut]; c11_return
+      icases SceneInv_elim $$ HinvEmpty with ⟨%f0, %l0, _, Hroot0, _⟩
+      iapply wp_transfer_pop_slot ⟨some 8, [⟨19, [(16, slS.aid)]⟩], []⟩ 19 16 slS.aid [] []
+        (.ret (.ofInt tInt c2)) [Frame.call Activation.empty] sceneMainFun [] tScene amS (.declared tScene) (by omega)
+        hfn1 rfl rfl (by simp [C11.commonPrefixLen]) $$ [HlS] [Hroot0]
+      · iapply C11.IrisLogic.slotLife_to_stackAlloc $$ HlS
+      · iapply nodeFields_to_fullBlock hprog $$ Hroot0
+      · iintro !>
+        c11_pures
+        ipureintro
+        rcases hc2 with rfl | rfl | rfl
+        · exact .inl rfl
+        · exact .inr (.inl rfl)
+        · exact .inr (.inr rfl)
   -- Shared middle (blocks 6..3): b = node_new(2); if (b != NULL) { attach_last(&s.root, b); count++; }
   have afterA : ∀ (xs1 : List NodeEntry) (c1 : Int) (pA_v : PtrVal),
       (c1 = 0 ∨ c1 = 1) →
@@ -3361,149 +2063,75 @@ theorem scene_mem_safety_main_wp {GF : BundledGFunctors} {hlc : HasLC} [G : C11G
       dsimp only [finish]; c11_cfg
       icases Hvb with (%hnull | ⟨%b, %⟨hvb, hb_id, hb_refs, hb_st, hb_act, hb_f, hb_l⟩, Hb⟩)
       · subst hnull
-        dsimp only [Val.ofPtr]
-        have hresB := C11.IrisLogic.wp_resume_initDecl_var (s := Stuckness.NotStuck) (E := ⊤) (Φ := Φ) a1 slB 5 sceneMainFun (.specified (.ptr .null))
-          (C11.encodePtr .null) [kOut] hfn1 (by rw [hdB]; rfl) (by rw [hdB, htB]; rfl)
-          (by rw [htB]; exact encodeObj_ptr_ok G.prog.tagEnv tNode .null)
-          (by rw [htB, C11.encodePtr_length]; omega)
-          (by rw [htB]; exact Examples.Common.represents_ptr_ok G.prog.tagEnv tNode .null hszP8)
-        rw [hdB] at hresB
-        iapply hresB $$ HvarB
-        iintro !> HvarB
-        have hloadB1 : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1 (tLdN 19) (.ofPtr .null)
-            (C11.IrisLogic.Var slB (.specified (.ptr .null))) := by
-          simpa only [hdB] using C11.IrisLogic.roEval_load_var_ptr a1 slB qNone tNode .null
-            sceneMainFun htB hfn1 (by rw [hdB]; rfl) (by rw [hdB]; rfl)
-        c11_cfg
-        iapply wp_expr_ro a1 _ [.stmt a1 (.branch 4 2), kOut]
-        iapply C11.IrisLogic.wpΔ_step_det_pure rfl (by intro r h; cases h) (fun _ _ _ => rfl); iintro !>
-        have hb5 := C11.IrisLogic.wpΔ_bind_frame (GF := GF) (E := ⊤) (δ := C11.Bound.readOnly)
-          (Φ := fun v => iprop(WP (finish v [.stmt a1 (.branch 4 2), kOut]) @ Stuckness.NotStuck; ⊤ {{ Φ }}))
-          (.expr a1 (.ptrCmpJoin .ne)) (ExecExpr.unseqInit (.expr a1 (tLdN 19) []) (.expr a1 (.convPtr tNode tNullN) []) [])
-        dsimp only [plug, ExecExpr.unseqInit, List.nil_append] at hb5 ⊢
-        simp only [qNone_eq]
-        iapply hb5
-        have hu5 := wp_unseq (GF := GF) (E := ⊤) (δ1 := C11.Bound.readOnly) (δ2 := C11.Bound.readOnly)
-          (e1 := .expr a1 (tLdN 19) []) (e2 := .expr a1 (.convPtr tNode tNullN) [])
-          (Φ1 := fun v => iprop(⌜v = .ofPtr .null⌝ ∗ C11.IrisLogic.Var slB (.specified (.ptr .null))))
-          (Φ2 := fun v => iprop(⌜v = .ofPtr .null⌝))
-          (Ψ := fun v => iprop(C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly ⊤
-            (ExecExpr.resume (.expr a1 (.ptrCmpJoin .ne)) v [])
-            (fun v => iprop(WP (finish v [.stmt a1 (.branch 4 2), kOut]) @ Stuckness.NotStuck; ⊤ {{ Φ }}))))
-          boundIndep_readOnly (by simp [C11.hasActiveCall])
-        rw [bound_readOnly_union] at hu5; dsimp only [ExecExpr.unseqInit] at hu5
-        iapply hu5 $$ [HvarB] [] [Hinv HlS HvarC HvarA]
-        · iapply hloadB1 $$ HvarB
-        · dsimp only [tNullN]; iapply wpΔ_convNull_ro; ipureintro; rfl
-        · iintro %v1 %v2 ⟨%hv1, HvarB⟩ %hv2; subst hv1 hv2
-          iapply C11.IrisLogic.wpΔ_step_det_pure rfl (by intro r h; cases h) (fun σ _ _ => by
-            simp [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, C11.ptrCmp, finish]; rfl)
-          iintro !>; iapply C11.IrisLogic.wpΔ_val; dsimp only [finish]
-          simp only [Bool.true_eq_false, ↓reduceIte]
-          iapply wp_resume_branch_false a1 4 2 (.ofInt tInt 0) [kOut] (fun _ => rfl); iintro !>
-          iapply afterB xs1 c1 pA_v .null (by rcases hc1 with rfl | rfl <;> simp)
-            $$ Hinv HlS HvarC HvarA HvarB
-      · subst hvb; dsimp only [Val.ofPtr]
-        have hresB := C11.IrisLogic.wp_resume_initDecl_var (s := Stuckness.NotStuck) (E := ⊤) (Φ := Φ) a1 slB 5 sceneMainFun (.specified (.ptr b.ptr))
-          (C11.encodePtr b.ptr) [kOut] hfn1 (by rw [hdB]; rfl) (by rw [hdB, htB]; rfl)
-          (by rw [htB]; exact encodeObj_ptr_ok G.prog.tagEnv tNode b.ptr)
-          (by rw [htB, C11.encodePtr_length]; omega)
-          (by rw [htB]; exact Examples.Common.represents_ptr_ok G.prog.tagEnv tNode b.ptr hszP8)
-        rw [hdB] at hresB
-        iapply hresB $$ HvarB
-        iintro !> HvarB
-        have hloadB1 : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1 (tLdN 19) (.ofPtr b.ptr)
-            (C11.IrisLogic.Var slB (.specified (.ptr b.ptr))) := by
-          simpa only [hdB] using C11.IrisLogic.roEval_load_var_ptr a1 slB qNone tNode b.ptr
-            sceneMainFun htB hfn1 (by rw [hdB]; rfl) (by rw [hdB]; rfl)
+        c11_init as HvarB
+        c11_cfg; simp only [qNone_eq]; c11_eval
+        iapply wp_resume_branch_false a1 4 2 (.ofInt tInt 0) [kOut] (fun _ => rfl); iintro !>
+        iapply afterB xs1 c1 pA_v .null (by rcases hc1 with rfl | rfl <;> simp)
+          $$ Hinv HlS HvarC HvarA HvarB
+      · subst hvb
+        c11_init as HvarB
         icases HeapNode_elim $$ Hb with ⟨HmB, %⟨hvB, hidB, hrefsB, hstB, hactB⟩, HB0, HB1, HB2, HB3, HB4, HB5, HB6, HB7, HB8⟩
-        have hneB0 : (encodeInt tInt b.id).length > 0 := by rw [encodeInt_length]; decide
+        c11_cfg; simp only [qNone_eq]; dsimp only [NodeEntry.ptr] at *; c11_eval
+        iapply wp_resume_branch_true a1 4 2 (.ofInt tInt 1) [kOut] (fun _ => rfl); iintro !>
+        -- Enter empty scope 21, call attach_last(&s.root, b), count++, exit scope 21
+        let a3 : Activation := { a1 with scopes := ⟨21, []⟩ :: a1.scopes }
+        have hfn3 : a3.fn.bind (C11.lookupFunById G.prog) = some sceneMainFun := hfn1
+        have hloadB3 : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a3 (tLdN 19) (.ofPtr b.ptr)
+            (C11.IrisLogic.Var slB (.specified (.ptr b.ptr))) :=
+          C11.IrisLogic.roEval_load_var_ptr a3 slB qNone tNode b.ptr
+            sceneMainFun rfl hfn3 rfl rfl
+        dsimp only [NodeEntry.ptr] at hloadB3
+        iapply wp_transfer_enter_empty a1 4 21 sceneMainFun sceneMainFun.blocks[4] sceneMainFun.scopes[1] [kOut] hfn1 rfl rfl rfl rfl rfl; iintro !> !>
         c11_cfg
-        iapply wp_expr_ro a1 _ [.stmt a1 (.branch 4 2), kOut]
-        iapply C11.IrisLogic.wpΔ_step_det_pure rfl (by intro r h; cases h) (fun _ _ _ => rfl); iintro !>
-        have hb5 := C11.IrisLogic.wpΔ_bind_frame (GF := GF) (E := ⊤) (δ := C11.Bound.readOnly)
-          (Φ := fun v => iprop(WP (finish v [.stmt a1 (.branch 4 2), kOut]) @ Stuckness.NotStuck; ⊤ {{ Φ }}))
-          (.expr a1 (.ptrCmpJoin .ne)) (ExecExpr.unseqInit (.expr a1 (tLdN 19) []) (.expr a1 (.convPtr tNode tNullN) []) [])
-        dsimp only [plug, ExecExpr.unseqInit, List.nil_append] at hb5 ⊢
+        icases SceneInv_elim $$ Hinv with ⟨%f1, %l1, %hrefs1, Hroot1, Hseg1⟩
+        icases NodeFields_elim $$ Hroot1 with ⟨%⟨_, _, _, _, _⟩, HR0, HR1, HR2, HR3, HR4, HR5, HR6, HR7, HR8⟩
+        have hne0 : (encodeInt tInt 0).length > 0 := by rw [encodeInt_length]; decide
         simp only [qNone_eq]
-        iapply hb5
-        have hu5 := wp_unseq (GF := GF) (E := ⊤) (δ1 := C11.Bound.readOnly) (δ2 := C11.Bound.readOnly)
-          (e1 := .expr a1 (tLdN 19) []) (e2 := .expr a1 (.convPtr tNode tNullN) [])
-          (Φ1 := fun v => iprop(⌜v = .ofPtr b.ptr⌝ ∗ C11.IrisLogic.Var slB (.specified (.ptr b.ptr))))
-          (Φ2 := fun v => iprop(⌜v = .ofPtr .null⌝))
-          (Ψ := fun v => iprop(C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly ⊤
-            (ExecExpr.resume (.expr a1 (.ptrCmpJoin .ne)) v [])
-            (fun v => iprop(WP (finish v [.stmt a1 (.branch 4 2), kOut]) @ Stuckness.NotStuck; ⊤ {{ Φ }}))))
-          boundIndep_readOnly (by simp [C11.hasActiveCall])
-        rw [bound_readOnly_union] at hu5; dsimp only [ExecExpr.unseqInit] at hu5
-        iapply hu5 $$ [HvarB] [] [Hinv HlS HvarC HvarA HmB HB0 HB1 HB2 HB3 HB4 HB5 HB6 HB7 HB8]
-        · iapply hloadB1 $$ HvarB
-        · dsimp only [tNullN]; iapply wpΔ_convNull_ro; ipureintro; rfl
-        · iintro %v1 %v2 ⟨%hv1, HvarB⟩ %hv2; subst hv1 hv2
-          have hcmpB1 := nodePtr_cmp_null hprog (aid := b.aid) hvB .ne (.inr rfl)
-          iapply C11.IrisLogic.wpΔ_step_det_slice hneB0 rfl (by intro r h; cases h) (fun σ hp _ hreq => by
-            have hc' := hcmpB1 σ.mem hreq
-            change C11.ptrCmp G.prog.tagEnv σ.mem .ne b.ptr .null = .ok 1 at hc'
-            simp [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr, hp, hc', finish]; rfl) $$ HB0
-          iintro !> HB0; iapply C11.IrisLogic.wpΔ_val; dsimp only [finish]
-          iapply wp_resume_branch_true a1 4 2 (.ofInt tInt 1) [kOut] (fun _ => rfl); iintro !>
-          -- Enter empty scope 21, call attach_last(&s.root, b), count++, exit scope 21
-          let a3 : Activation := { a1 with scopes := ⟨21, []⟩ :: a1.scopes }
-          have hfn3 : a3.fn.bind (C11.lookupFunById G.prog) = some sceneMainFun := hfn1
-          have hloadB3 : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a3 (tLdN 19) (.ofPtr b.ptr)
-              (C11.IrisLogic.Var slB (.specified (.ptr b.ptr))) := by
-            simpa only [hdB] using C11.IrisLogic.roEval_load_var_ptr a3 slB qNone tNode b.ptr
-              sceneMainFun htB hfn3 (by rw [hdB]; rfl) (by rw [hdB]; rfl)
-          iapply wp_transfer_enter_empty a1 4 21 sceneMainFun sceneMainFun.blocks[4] sceneMainFun.scopes[1] [kOut] hfn1 rfl rfl rfl rfl rfl; iintro !> !>
-          c11_cfg
-          icases SceneInv_elim $$ Hinv with ⟨%f1, %l1, %hrefs1, Hroot1, Hseg1⟩
-          icases NodeFields_elim $$ Hroot1 with ⟨%⟨_, _, _, _, _⟩, HR0, HR1, HR2, HR3, HR4, HR5, HR6, HR7, HR8⟩
-          have hne0 : (encodeInt tInt 0).length > 0 := by rw [encodeInt_length]; decide
-          simp only [qNone_eq]
-          iapply wp_call2_ro a3 "attach_last" 4 attachLastFun (tRoot (.localAddr 16)) (tLdN 19)
-            (.ofPtr (nodePtr slS.aid tScene [.field 0])) (.ofPtr b.ptr) _ _ [.stmt a3 (.next 3), kOut] hlkAL
-            (by iintro HR0'
-                dsimp only [tRoot]
-                iapply wpΔ_memberShift_ro_sep a3 (.localAddr 16) "Scene" "root"
-                  (C11.initialDeclaredPtr slS.aid tScene) (nodePtr slS.aid tScene [.field 0])
-                  slS.aid 0 1 amS (.declared tScene) (encodeInt tInt 0) iprop(True) hne0 (scene_root_memberShift hprog)
-                  $$ [] HR0' [] []
+        iapply wp_call2_ro a3 "attach_last" 4 attachLastFun (tRoot (.localAddr 16)) (tLdN 19)
+          (.ofPtr (nodePtr slS.aid tScene [.field 0])) (.ofPtr (nodePtr b.aid tNode [])) _ _ [.stmt a3 (.next 3), kOut] hlkAL
+          (by iintro HR0'
+              dsimp only [tRoot]
+              iapply wpΔ_memberShift_ro_sep a3 (.localAddr 16) "Scene" "root"
+                (C11.initialDeclaredPtr slS.aid tScene) (nodePtr slS.aid tScene [.field 0])
+                slS.aid 0 1 amS (.declared tScene) (encodeInt tInt 0) iprop(True) hne0 (scene_root_memberShift hprog)
+                $$ [] HR0' [] []
+              · itrivial
+              · iintro _; iapply wpΔ_localAddr_ro a3 16 sceneMainFun slS.aid tScene hfn3 rfl rfl; isplitr; · ipureintro; rfl
                 · itrivial
-                · iintro _; iapply wpΔ_localAddr_ro a3 16 sceneMainFun slS.aid tScene hfn3 rfl rfl; isplitr; · ipureintro; rfl
-                  · itrivial
-                · iintro _ HR0''; isplitr; · ipureintro; rfl
-                  · iexact HR0'')
-            hloadB3 rfl
-            $$ HR0 HvarB [Hseg1 HR1 HR2 HR3 HR4 HR5 HR6 HR7 HR8 HmB HB0 HB1 HB2 HB3 HB4 HB5 HB6 HB7 HB8 HlS HvarC HvarA]
-          iintro HR0 HvarB
-          have hblAL := wp_bind_list (s := Stuckness.NotStuck) (E := ⊤) (Φ := Φ)
-            [C11.Frame.call a3, .stmt a3 (.next 3), kOut]
-            (ExecExpr.bindParams 4 [(7, pNode, .ofPtr (nodePtr slS.aid tScene [.field 0])), (8, pNode, .ofPtr b.ptr)] [] 8 [] [])
-          rw [C11.IrisLogic.plugList_bindParams] at hblAL
-          simp only [attachLastFun, sceneMemSafetyProg_fn_attach_last, qNone_eq, List.zip, List.map, List.zipWith] at hblAL ⊢
-          iapply hblAL
-          iapply attach_last_spec hprog xs1 b
-            $$ [HR0 HR1 HR2 HR3 HR4 HR5 HR6 HR7 HR8] Hseg1 [HmB HB0 HB1 HB2 HB3 HB4 HB5 HB6 HB7 HB8] [HlS HvarC HvarA HvarB]
-          · unfold NodeFields; isplitr; · ipureintro; exact ⟨hvS, ir0, ir1, ir0, ir0⟩
-            · iframe HR0 HR1 HR2 HR3 HR4 HR5 HR6 HR7 HR8
-          · unfold HeapNode NodeFields; isplitl [HmB]; · iexact HmB
-            isplitr; · ipureintro; exact ⟨hvB, hidB, hrefsB, hstB, hactB⟩
-            · rw [hb_f, hb_l]
-              iframe HB0 HB1 HB2 HB3 HB4 HB5 HB6 HB7 HB8
-          · iintro Hroot2 Hseg2
-            dsimp only [finish]; c11_cfg
-            -- Block 3: count = count + 1;
-            iapply incCount a3 2 [kOut] c1 hfn3 rfl hc1_r hc1p1_r $$ HvarC
-            iintro HvarC'
-            iapply wp_transfer_pop_empty a3 21 [⟨19, [(19, slB.aid), (18, slA.aid), (17, slC.aid), (16, slS.aid)]⟩] (.block 2) [kOut] sceneMainFun [19] hfn3 rfl rfl (by simp [a3, a1, C11.Activation.scopePath, C11.commonPrefixLen]); iintro !>
-            iapply afterB (xs1 ++ [b]) (c1 + 1) pA_v b.ptr (by rcases hc1 with rfl | rfl <;> simp)
-              $$ [Hroot2 Hseg2] HlS HvarC' HvarA HvarB
-            unfold SceneInv
-            iexists (if xs1.isEmpty then b.ptr else f1), b.ptr
-            isplitr; · ipureintro; intro y hy; rcases List.mem_append.mp hy with hy | hy
-                       · exact hrefs1 y hy
-                       · simp only [List.mem_singleton] at hy; subst hy; exact hb_refs
-            · iframe Hroot2 Hseg2
+              · iintro _ HR0''; isplitr; · ipureintro; rfl
+                · iexact HR0'')
+          hloadB3 rfl
+          $$ HR0 HvarB [Hseg1 HR1 HR2 HR3 HR4 HR5 HR6 HR7 HR8 HmB HB0 HB1 HB2 HB3 HB4 HB5 HB6 HB7 HB8 HlS HvarC HvarA]
+        iintro HR0 HvarB
+        have hblAL := wp_bind_list (s := Stuckness.NotStuck) (E := ⊤) (Φ := Φ)
+          [C11.Frame.call a3, .stmt a3 (.next 3), kOut]
+          (ExecExpr.bindParams 4 [(7, pNode, .ofPtr (nodePtr slS.aid tScene [.field 0])), (8, pNode, .ofPtr b.ptr)] [] 8 [] [])
+        rw [C11.IrisLogic.plugList_bindParams] at hblAL
+        simp only [attachLastFun, sceneMemSafetyProg_fn_attach_last, qNone_eq, List.zip, List.map, List.zipWith] at hblAL ⊢
+        rw [show nodePtr b.aid tNode [] = b.ptr from rfl] at *
+        iapply hblAL
+        iapply attach_last_spec hprog (aidPar := slS.aid) (rootPar := tScene) (pathPar := [.field 0]) xs1 b
+          $$ [HR0 HR1 HR2 HR3 HR4 HR5 HR6 HR7 HR8] Hseg1 [HmB HB0 HB1 HB2 HB3 HB4 HB5 HB6 HB7 HB8] [HlS HvarC HvarA HvarB]
+        · unfold NodeFields; isplitr; · ipureintro; exact ⟨hvS, ir0, ir1, ir0, ir0⟩
+          · iframe HR0 HR1 HR2 HR3 HR4 HR5 HR6 HR7 HR8
+        · unfold HeapNode NodeFields; isplitl [HmB]; · iexact HmB
+          isplitr; · ipureintro; exact ⟨hvB, hidB, hrefsB, hstB, hactB⟩
+          · rw [hb_f, hb_l]
+            iframe HB0 HB1 HB2 HB3 HB4 HB5 HB6 HB7 HB8
+        · iintro Hroot2 Hseg2
+          dsimp only [finish]; c11_cfg
+          -- Block 3: count = count + 1;
+          c11_store HvarC
+          c11_cfg
+          iapply wp_transfer_pop_empty a3 21 [⟨19, [(19, slB.aid), (18, slA.aid), (17, slC.aid), (16, slS.aid)]⟩] (.block 2) [kOut] sceneMainFun [19] hfn3 rfl rfl (by simp [a3, a1, C11.Activation.scopePath, C11.commonPrefixLen]); iintro !>
+          iapply afterB (xs1 ++ [b]) (c1 + 1) pA_v b.ptr (by rcases hc1 with rfl | rfl <;> simp)
+            $$ [Hroot2 Hseg2] HlS HvarC HvarA HvarB
+          unfold SceneInv
+          iexists (if xs1.isEmpty then b.ptr else f1), b.ptr
+          isplitr; · ipureintro; intro y hy; rcases List.mem_append.mp hy with hy | hy
+                     · exact hrefs1 y hy
+                     · simp only [List.mem_singleton] at hy; subst hy; exact hb_refs
+          · iframe Hroot2 Hseg2
   -- Block 14: scene_init(&s);
   iapply wp_call1_ro a1 "scene_init" 0 sceneInitFun (.localAddr 16)
     (.ofPtr (C11.initialDeclaredPtr slS.aid tScene)) iprop(True) [.stmt a1 (.next 13), kOut] hlkSI
@@ -3521,23 +2149,14 @@ theorem scene_mem_safety_main_wp {GF : BundledGFunctors} {hlc : HasLC} [G : C11G
     icases (show C11.IrisLogic.VarRaw (GF := GF) slS ⊢
         iprop(C11.IrisLogic.SlotLife slS ∗
           Slice slS.aid 0 1 amS (.declared tScene) (List.replicate 56 .unspec))
-        from by unfold C11.IrisLogic.VarRaw; simp only [htS, hszS56]; exact .rfl) $$ HvarS with ⟨HlS, HsS⟩
+        from by unfold C11.IrisLogic.VarRaw; simp only [slS, hszS56]; exact .rfl) $$ HvarS with ⟨HlS, HsS⟩
     iapply scene_init_spec hprog slS.aid amS horigS hdurS hszS56' halS8' hroS'
       $$ [HsS] [HlS HvarC HvarA HvarB]
     · iexact HsS
     · iintro Hinv0
       dsimp only [finish]; c11_cfg
       -- Block 13: int count = 0;
-      iapply wp_term_val a1 (.ofInt tInt 0) _; iintro !>
-      dsimp only [finish, Val.ofInt]
-      have hresC := C11.IrisLogic.wp_resume_initDecl_var (s := Stuckness.NotStuck) (E := ⊤) (Φ := Φ) a1 slC 12 sceneMainFun (.specified (.int tInt 0))
-        (encodeInt tInt 0) [kOut] hfn1 (by rw [hdC]; rfl) (by rw [hdC, htC]; rfl)
-        (by rw [htC]; exact encodeObj_int_ok G.prog.tagEnv 0 ir0)
-        (by rw [htC, encodeInt_length, hszI4]; rfl)
-        (by rw [htC]; exact Examples.Common.represents_int_ok G.prog.tagEnv 0 ir0)
-      rw [hdC] at hresC
-      iapply hresC $$ HvarC
-      iintro !> HvarC
+      c11_eval; c11_init as HvarC
       -- Block 12: struct Node *a = node_new(1);
       c11_cfg
       iapply wp_call1_ro a1 "node_new" 1 nodeNewFun (tIntV 1) (.ofInt tInt 1) iprop(True) [.stmt a1 (.initDecl 18 11), kOut] hlkNN
@@ -3556,189 +2175,115 @@ theorem scene_mem_safety_main_wp {GF : BundledGFunctors} {hlc : HasLC} [G : C11G
         iintro %va Hva
         dsimp only [finish]; c11_cfg
         icases Hva with (%hnull | ⟨%a, %⟨hva, ha_id, ha_refs, ha_st, ha_act, ha_f, ha_l⟩, Ha⟩)
-        · subst hnull; dsimp only [Val.ofPtr]
-          have hresA := C11.IrisLogic.wp_resume_initDecl_var (s := Stuckness.NotStuck) (E := ⊤) (Φ := Φ) a1 slA 11 sceneMainFun (.specified (.ptr .null))
-            (C11.encodePtr .null) [kOut] hfn1 (by rw [hdA]; rfl) (by rw [hdA, htA]; rfl)
-            (by rw [htA]; exact encodeObj_ptr_ok G.prog.tagEnv tNode .null)
-            (by rw [htA, C11.encodePtr_length]; omega)
-            (by rw [htA]; exact Examples.Common.represents_ptr_ok G.prog.tagEnv tNode .null hszP8)
-          rw [hdA] at hresA
-          iapply hresA $$ HvarA
-          iintro !> HvarA
-          have hloadA1 : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1 (tLdN 18) (.ofPtr .null)
-              (C11.IrisLogic.Var slA (.specified (.ptr .null))) := by
-            simpa only [hdA] using C11.IrisLogic.roEval_load_var_ptr a1 slA qNone tNode .null
-              sceneMainFun htA hfn1 (by rw [hdA]; rfl) (by rw [hdA]; rfl)
-          c11_cfg
-          iapply wp_expr_ro a1 _ [.stmt a1 (.branch 10 6), kOut]
-          iapply C11.IrisLogic.wpΔ_step_det_pure rfl (by intro r h; cases h) (fun _ _ _ => rfl); iintro !>
-          have hb11 := C11.IrisLogic.wpΔ_bind_frame (GF := GF) (E := ⊤) (δ := C11.Bound.readOnly)
-            (Φ := fun v => iprop(WP (finish v [.stmt a1 (.branch 10 6), kOut]) @ Stuckness.NotStuck; ⊤ {{ Φ }}))
-            (.expr a1 (.ptrCmpJoin .ne)) (ExecExpr.unseqInit (.expr a1 (tLdN 18) []) (.expr a1 (.convPtr tNode tNullN) []) [])
-          dsimp only [plug, ExecExpr.unseqInit, List.nil_append] at hb11 ⊢
-          simp only [qNone_eq]
-          iapply hb11
-          have hu11 := wp_unseq (GF := GF) (E := ⊤) (δ1 := C11.Bound.readOnly) (δ2 := C11.Bound.readOnly)
-            (e1 := .expr a1 (tLdN 18) []) (e2 := .expr a1 (.convPtr tNode tNullN) [])
-            (Φ1 := fun v => iprop(⌜v = .ofPtr .null⌝ ∗ C11.IrisLogic.Var slA (.specified (.ptr .null))))
-            (Φ2 := fun v => iprop(⌜v = .ofPtr .null⌝))
-            (Ψ := fun v => iprop(C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly ⊤
-              (ExecExpr.resume (.expr a1 (.ptrCmpJoin .ne)) v [])
-              (fun v => iprop(WP (finish v [.stmt a1 (.branch 10 6), kOut]) @ Stuckness.NotStuck; ⊤ {{ Φ }}))))
-            boundIndep_readOnly (by simp [C11.hasActiveCall])
-          rw [bound_readOnly_union] at hu11; dsimp only [ExecExpr.unseqInit] at hu11
-          iapply hu11 $$ [HvarA] [] [Hinv0 HlS HvarC HvarB]
-          · iapply hloadA1 $$ HvarA
-          · dsimp only [tNullN]; iapply wpΔ_convNull_ro; ipureintro; rfl
-          · iintro %v1 %v2 ⟨%hv1, HvarA⟩ %hv2; subst hv1 hv2
-            iapply C11.IrisLogic.wpΔ_step_det_pure rfl (by intro r h; cases h) (fun σ _ _ => by
-              simp [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, C11.ptrCmp, finish]; rfl)
-            iintro !>; iapply C11.IrisLogic.wpΔ_val; dsimp only [finish]
-            simp only [Bool.true_eq_false, ↓reduceIte]
-            iapply wp_resume_branch_false a1 10 6 (.ofInt tInt 0) [kOut] (fun _ => rfl); iintro !>
-            iapply afterA [] 0 .null (.inl rfl) $$ Hinv0 HlS HvarC HvarA HvarB
-        · subst hva; dsimp only [Val.ofPtr]
-          have hresA := C11.IrisLogic.wp_resume_initDecl_var (s := Stuckness.NotStuck) (E := ⊤) (Φ := Φ) a1 slA 11 sceneMainFun (.specified (.ptr a.ptr))
-            (C11.encodePtr a.ptr) [kOut] hfn1 (by rw [hdA]; rfl) (by rw [hdA, htA]; rfl)
-            (by rw [htA]; exact encodeObj_ptr_ok G.prog.tagEnv tNode a.ptr)
-            (by rw [htA, C11.encodePtr_length]; omega)
-            (by rw [htA]; exact Examples.Common.represents_ptr_ok G.prog.tagEnv tNode a.ptr hszP8)
-          rw [hdA] at hresA
-          iapply hresA $$ HvarA
-          iintro !> HvarA
-          have hloadA1 : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a1 (tLdN 18) (.ofPtr a.ptr)
-              (C11.IrisLogic.Var slA (.specified (.ptr a.ptr))) := by
-            simpa only [hdA] using C11.IrisLogic.roEval_load_var_ptr a1 slA qNone tNode a.ptr
-              sceneMainFun htA hfn1 (by rw [hdA]; rfl) (by rw [hdA]; rfl)
+        · subst hnull
+          c11_init as HvarA
+          c11_cfg; simp only [qNone_eq]; c11_eval
+          iapply wp_resume_branch_false a1 10 6 (.ofInt tInt 0) [kOut] (fun _ => rfl); iintro !>
+          iapply afterA [] 0 .null (.inl rfl) $$ Hinv0 HlS HvarC HvarA HvarB
+        · subst hva
+          c11_init as HvarA
           icases HeapNode_elim $$ Ha with ⟨HmA, %⟨hvA, hidA, hrefsA, hstA, hactA⟩, HA0, HA1, HA2, HA3, HA4, HA5, HA6, HA7, HA8⟩
-          have hneA0 : (encodeInt tInt a.id).length > 0 := by rw [encodeInt_length]; decide
+          c11_cfg; simp only [qNone_eq]; dsimp only [NodeEntry.ptr] at *; c11_eval
+          iapply wp_resume_branch_true a1 10 6 (.ofInt tInt 1) [kOut] (fun _ => rfl); iintro !>
+          -- Enter empty scope 20, run node_ref(a), node_unref(a), attach_last(&s.root, a), count++, exit scope 20
+          let a2 : Activation := { a1 with scopes := ⟨20, []⟩ :: a1.scopes }
+          have hfn2 : a2.fn.bind (C11.lookupFunById G.prog) = some sceneMainFun := hfn1
+          have hloadA2 : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a2 (tLdN 18) (.ofPtr a.ptr)
+              (C11.IrisLogic.Var slA (.specified (.ptr a.ptr))) :=
+            C11.IrisLogic.roEval_load_var_ptr a2 slA qNone tNode a.ptr
+              sceneMainFun rfl hfn2 rfl rfl
+          dsimp only [NodeEntry.ptr] at hloadA2
+          iapply wp_transfer_enter_empty a1 10 20 sceneMainFun sceneMainFun.blocks[10] sceneMainFun.scopes[2] [kOut] hfn1 rfl rfl rfl rfl rfl; iintro !> !>
+          -- Block 10: node_ref(a); (refs 1 -> 2)
           c11_cfg
-          iapply wp_expr_ro a1 _ [.stmt a1 (.branch 10 6), kOut]
-          iapply C11.IrisLogic.wpΔ_step_det_pure rfl (by intro r h; cases h) (fun _ _ _ => rfl); iintro !>
-          have hb11 := C11.IrisLogic.wpΔ_bind_frame (GF := GF) (E := ⊤) (δ := C11.Bound.readOnly)
-            (Φ := fun v => iprop(WP (finish v [.stmt a1 (.branch 10 6), kOut]) @ Stuckness.NotStuck; ⊤ {{ Φ }}))
-            (.expr a1 (.ptrCmpJoin .ne)) (ExecExpr.unseqInit (.expr a1 (tLdN 18) []) (.expr a1 (.convPtr tNode tNullN) []) [])
-          dsimp only [plug, ExecExpr.unseqInit, List.nil_append] at hb11 ⊢
           simp only [qNone_eq]
-          iapply hb11
-          have hu11 := wp_unseq (GF := GF) (E := ⊤) (δ1 := C11.Bound.readOnly) (δ2 := C11.Bound.readOnly)
-            (e1 := .expr a1 (tLdN 18) []) (e2 := .expr a1 (.convPtr tNode tNullN) [])
-            (Φ1 := fun v => iprop(⌜v = .ofPtr a.ptr⌝ ∗ C11.IrisLogic.Var slA (.specified (.ptr a.ptr))))
-            (Φ2 := fun v => iprop(⌜v = .ofPtr .null⌝))
-            (Ψ := fun v => iprop(C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly ⊤
-              (ExecExpr.resume (.expr a1 (.ptrCmpJoin .ne)) v [])
-              (fun v => iprop(WP (finish v [.stmt a1 (.branch 10 6), kOut]) @ Stuckness.NotStuck; ⊤ {{ Φ }}))))
-            boundIndep_readOnly (by simp [C11.hasActiveCall])
-          rw [bound_readOnly_union] at hu11; dsimp only [ExecExpr.unseqInit] at hu11
-          iapply hu11 $$ [HvarA] [] [Hinv0 HlS HvarC HvarB HmA HA0 HA1 HA2 HA3 HA4 HA5 HA6 HA7 HA8]
-          · iapply hloadA1 $$ HvarA
-          · dsimp only [tNullN]; iapply wpΔ_convNull_ro; ipureintro; rfl
-          · iintro %v1 %v2 ⟨%hv1, HvarA⟩ %hv2; subst hv1 hv2
-            have hcmpA1 := nodePtr_cmp_null hprog (aid := a.aid) hvA .ne (.inr rfl)
-            iapply C11.IrisLogic.wpΔ_step_det_slice hneA0 rfl (by intro r h; cases h) (fun σ hp _ hreq => by
-              have hc' := hcmpA1 σ.mem hreq
-              change C11.ptrCmp G.prog.tagEnv σ.mem .ne a.ptr .null = .ok 1 at hc'
-              simp [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr, hp, hc', finish]; rfl) $$ HA0
-            iintro !> HA0; iapply C11.IrisLogic.wpΔ_val; dsimp only [finish]
-            iapply wp_resume_branch_true a1 10 6 (.ofInt tInt 1) [kOut] (fun _ => rfl); iintro !>
-            -- Enter empty scope 20, run node_ref(a), node_unref(a), attach_last(&s.root, a), count++, exit scope 20
-            let a2 : Activation := { a1 with scopes := ⟨20, []⟩ :: a1.scopes }
-            have hfn2 : a2.fn.bind (C11.lookupFunById G.prog) = some sceneMainFun := hfn1
-            have hloadA2 : ⊢ C11.IrisLogic.ROEval (GF := GF) ⊤ a2 (tLdN 18) (.ofPtr a.ptr)
-                (C11.IrisLogic.Var slA (.specified (.ptr a.ptr))) := by
-              simpa only [hdA] using C11.IrisLogic.roEval_load_var_ptr a2 slA qNone tNode a.ptr
-                sceneMainFun htA hfn2 (by rw [hdA]; rfl) (by rw [hdA]; rfl)
-            iapply wp_transfer_enter_empty a1 10 20 sceneMainFun sceneMainFun.blocks[10] sceneMainFun.scopes[2] [kOut] hfn1 rfl rfl rfl rfl rfl; iintro !> !>
-            -- Block 10: node_ref(a); (refs 1 -> 2)
-            c11_cfg
+          iapply wp_call1_ro a2 "node_ref" 2 nodeRefFun (tLdN 18) (.ofPtr (nodePtr a.aid tNode [])) _ [.stmt a2 (.next 9), kOut] hlkNR
+            hloadA2 rfl $$ HvarA [Hinv0 HlS HvarC HvarB HmA HA0 HA1 HA2 HA3 HA4 HA5 HA6 HA7 HA8]
+          iintro HvarA
+          have hblNR := wp_bind_list (s := Stuckness.NotStuck) (E := ⊤) (Φ := Φ)
+            [C11.Frame.call a2, .stmt a2 (.next 9), kOut]
+            (ExecExpr.bindParams 2 [(4, pNode, .ofPtr (nodePtr a.aid tNode []))] [] 1 [] [])
+          rw [C11.IrisLogic.plugList_bindParams] at hblNR
+          simp only [nodeRefFun, sceneMemSafetyProg_fn_node_ref, qNone_eq, List.zip, List.map, List.zipWith] at hblNR ⊢
+          iapply hblNR
+          iapply node_ref_spec hprog (aid := a.aid) (rootTy := tNode) (basePath := []) (Eeff := .planned tNode) (am := a.am)
+            (id := a.id) (refs := 1) (st := a.st) (act := a.act)
+            (parent := .null) (first := a.first) (last := a.last) (prev := .null) (next := .null) ir2
+            $$ [HA0 HA1 HA2 HA3 HA4 HA5 HA6 HA7 HA8] [Hinv0 HlS HvarC HvarA HvarB HmA]
+          · unfold NodeFields; isplitr; · ipureintro; exact ⟨hvA, hidA, ir1, hstA, hactA⟩
+            · rw [show (1 : Int) = a.refs from ha_refs.symm, ha_f, ha_l]; iframe HA0 HA1 HA2 HA3 HA4 HA5 HA6 HA7 HA8
+          · iintro HaF2
+            dsimp only [finish]; c11_cfg
+            -- Block 9: node_unref(a); (refs 2 -> 1, stays live!)
             simp only [qNone_eq]
-            iapply wp_call1_ro a2 "node_ref" 2 nodeRefFun (tLdN 18) (.ofPtr a.ptr) _ [.stmt a2 (.next 9), kOut] hlkNR
-              hloadA2 rfl $$ HvarA [Hinv0 HlS HvarC HvarB HmA HA0 HA1 HA2 HA3 HA4 HA5 HA6 HA7 HA8]
+            iapply wp_call1_ro a2 "node_unref" 3 nodeUnrefFun (tLdN 18) (.ofPtr (nodePtr a.aid tNode [])) _ [.stmt a2 (.next 8), kOut] hlkNU
+              hloadA2 rfl $$ HvarA [Hinv0 HlS HvarC HvarB HmA HaF2]
             iintro HvarA
-            have hblNR := wp_bind_list (s := Stuckness.NotStuck) (E := ⊤) (Φ := Φ)
-              [C11.Frame.call a2, .stmt a2 (.next 9), kOut]
-              (ExecExpr.bindParams 2 [(4, pNode, .ofPtr (nodePtr a.aid tNode []))] [] 1 [] [])
-            rw [C11.IrisLogic.plugList_bindParams] at hblNR
-            simp only [nodeRefFun, sceneMemSafetyProg_fn_node_ref, qNone_eq, List.zip, List.map, List.zipWith] at hblNR ⊢
-            dsimp only [NodeEntry.ptr]
-            iapply hblNR
-            iapply node_ref_spec hprog (aid := a.aid) (rootTy := tNode) (basePath := []) (Eeff := .planned tNode) (am := a.am)
-              (id := a.id) (refs := 1) (st := a.st) (act := a.act)
-              (parent := .null) (first := a.first) (last := a.last) (prev := .null) (next := .null) ir2
-              $$ [HA0 HA1 HA2 HA3 HA4 HA5 HA6 HA7 HA8] [Hinv0 HlS HvarC HvarA HvarB HmA]
-            · unfold NodeFields; isplitr; · ipureintro; exact ⟨hvA, hidA, ir1, hstA, hactA⟩
-              · rw [show (1 : Int) = a.refs from ha_refs.symm, ha_f, ha_l]; iframe HA0 HA1 HA2 HA3 HA4 HA5 HA6 HA7 HA8
-            · iintro HaF2
-              dsimp only [finish]; c11_cfg
-              -- Block 9: node_unref(a); (refs 2 -> 1, stays live!)
-              simp only [qNone_eq]
-              dsimp only [NodeEntry.ptr] at hloadA2 ⊢
-              iapply wp_call1_ro a2 "node_unref" 3 nodeUnrefFun (tLdN 18) (.ofPtr (nodePtr a.aid tNode [])) _ [.stmt a2 (.next 8), kOut] hlkNU
-                hloadA2 rfl $$ HvarA [Hinv0 HlS HvarC HvarB HmA HaF2]
-              iintro HvarA
-              have hblNU := wp_bind_list (s := Stuckness.NotStuck) (E := ⊤) (Φ := Φ)
-                [C11.Frame.call a2, .stmt a2 (.next 8), kOut]
-                (ExecExpr.bindParams 3 [(5, pNode, .ofPtr a.ptr)] [] 4 [] [])
-              rw [C11.IrisLogic.plugList_bindParams] at hblNU
-              simp only [nodeUnrefFun, sceneMemSafetyProg_fn_node_unref, qNone_eq, List.zip, List.map, List.zipWith] at hblNU ⊢
-              dsimp only [NodeEntry.ptr] at hblNU
-              iapply hblNU
-              let aRef2 : NodeEntry := { a with refs := 2 }
-              rw [show nodePtr a.aid tNode [] = aRef2.ptr from rfl]
-              iapply node_unref_spec hprog aRef2 (parent := .null) (first := a.first) (last := a.last) (prev := .null) (next := .null)
-                (by change (2 : Int) ≥ 1; omega) ir2 ir1
-                $$ [HmA HaF2] [Hinv0 HlS HvarC HvarA HvarB]
-              · unfold HeapNode; isplitl [HmA]; · dsimp only [NodeEntry.ptr, aRef2]; iexact HmA
-                exact .rfl
-              · simp only [show ¬(aRef2.refs = 1) by simp [aRef2], ↓reduceIte]
-                iintro Ha1
-                dsimp only [finish]; c11_step; c11_step; c11_step; c11_step
-                -- Block 8: attach_last(&s.root, a);
-                icases SceneInv_elim $$ Hinv0 with ⟨%f0, %l0, _, Hroot0, Hseg0⟩
-                icases NodeFields_elim $$ Hroot0 with ⟨%⟨_, _, _, _, _⟩, HR0, HR1, HR2, HR3, HR4, HR5, HR6, HR7, HR8⟩
-                have hne0 : (encodeInt tInt 0).length > 0 := by rw [encodeInt_length]; decide
-                rw [show C11.qNone = qNone from rfl]
-                dsimp only [aRef2, NodeEntry.ptr] at *
-                iapply wp_call2_ro a2 "attach_last" 4 attachLastFun (tRoot (.localAddr 16)) (tLdN 18)
-                  (.ofPtr (nodePtr slS.aid tScene [.field 0])) (.ofPtr a.ptr) _ _ [.stmt a2 (.next 7), kOut] hlkAL
-                  (by iintro HR0'
-                      dsimp only [tRoot]
-                      iapply wpΔ_memberShift_ro_sep a2 (.localAddr 16) "Scene" "root"
-                        (C11.initialDeclaredPtr slS.aid tScene) (nodePtr slS.aid tScene [.field 0])
-                        slS.aid 0 1 amS (.declared tScene) (encodeInt tInt 0) iprop(True) hne0 (scene_root_memberShift hprog)
-                        $$ [] HR0' [] []
+            have hblNU := wp_bind_list (s := Stuckness.NotStuck) (E := ⊤) (Φ := Φ)
+              [C11.Frame.call a2, .stmt a2 (.next 8), kOut]
+              (ExecExpr.bindParams 3 [(5, pNode, .ofPtr a.ptr)] [] 4 [] [])
+            rw [C11.IrisLogic.plugList_bindParams] at hblNU
+            simp only [nodeUnrefFun, sceneMemSafetyProg_fn_node_unref, qNone_eq, List.zip, List.map, List.zipWith] at hblNU ⊢
+            dsimp only [NodeEntry.ptr] at hblNU
+            iapply hblNU
+            let aRef2 : NodeEntry := { a with refs := 2 }
+            rw [show nodePtr a.aid tNode [] = aRef2.ptr from rfl]
+            iapply node_unref_spec hprog aRef2 (parent := .null) (first := a.first) (last := a.last) (prev := .null) (next := .null)
+              (by change (2 : Int) ≥ 1; omega) ir2 ir1
+              $$ [HmA HaF2] [Hinv0 HlS HvarC HvarA HvarB]
+            · unfold HeapNode; isplitl [HmA]; · dsimp only [NodeEntry.ptr, aRef2]; iexact HmA
+              exact .rfl
+            · simp only [show ¬(aRef2.refs = 1) by simp [aRef2], ↓reduceIte]
+              iintro Ha1
+              dsimp only [finish]; c11_step; c11_step; c11_step; c11_step
+              -- Block 8: attach_last(&s.root, a);
+              icases SceneInv_elim $$ Hinv0 with ⟨%f0, %l0, _, Hroot0, Hseg0⟩
+              icases NodeFields_elim $$ Hroot0 with ⟨%⟨_, _, _, _, _⟩, HR0, HR1, HR2, HR3, HR4, HR5, HR6, HR7, HR8⟩
+              have hne0 : (encodeInt tInt 0).length > 0 := by rw [encodeInt_length]; decide
+              rw [show C11.qNone = qNone from rfl]
+              dsimp only [aRef2, NodeEntry.ptr] at *
+              iapply wp_call2_ro a2 "attach_last" 4 attachLastFun (tRoot (.localAddr 16)) (tLdN 18)
+                (.ofPtr (nodePtr slS.aid tScene [.field 0])) (.ofPtr a.ptr) _ _ [.stmt a2 (.next 7), kOut] hlkAL
+                (by iintro HR0'
+                    dsimp only [tRoot]
+                    iapply wpΔ_memberShift_ro_sep a2 (.localAddr 16) "Scene" "root"
+                      (C11.initialDeclaredPtr slS.aid tScene) (nodePtr slS.aid tScene [.field 0])
+                      slS.aid 0 1 amS (.declared tScene) (encodeInt tInt 0) iprop(True) hne0 (scene_root_memberShift hprog)
+                      $$ [] HR0' [] []
+                    · itrivial
+                    · iintro _; iapply wpΔ_localAddr_ro a2 16 sceneMainFun slS.aid tScene hfn2 rfl rfl; isplitr; · ipureintro; rfl
                       · itrivial
-                      · iintro _; iapply wpΔ_localAddr_ro a2 16 sceneMainFun slS.aid tScene hfn2 rfl rfl; isplitr; · ipureintro; rfl
-                        · itrivial
-                      · iintro _ HR0''; isplitr; · ipureintro; rfl
-                        · iexact HR0'')
-                  hloadA2 rfl
-                  $$ HR0 HvarA [Hseg0 HR1 HR2 HR3 HR4 HR5 HR6 HR7 HR8 Ha1 HlS HvarC HvarB]
-                iintro HR0 HvarA
-                have hblAL := wp_bind_list (s := Stuckness.NotStuck) (E := ⊤) (Φ := Φ)
-                  [C11.Frame.call a2, .stmt a2 (.next 7), kOut]
-                  (ExecExpr.bindParams 4 [(7, pNode, .ofPtr (nodePtr slS.aid tScene [.field 0])), (8, pNode, .ofPtr a.ptr)] [] 8 [] [])
-                rw [C11.IrisLogic.plugList_bindParams] at hblAL
-                simp only [attachLastFun, sceneMemSafetyProg_fn_attach_last, qNone_eq, List.zip, List.map, List.zipWith] at hblAL ⊢
-                iapply hblAL
-                let aRef1 : NodeEntry := { aRef2 with refs := 2 - 1 }
-                rw [show a.ptr = aRef1.ptr from rfl]
-                iapply attach_last_spec hprog [] aRef1
-                  $$ [HR0 HR1 HR2 HR3 HR4 HR5 HR6 HR7 HR8] Hseg0 Ha1 [HlS HvarC HvarA HvarB]
-                · unfold NodeFields; isplitr; · ipureintro; exact ⟨hvS, ir0, ir1, ir0, ir0⟩
-                  · iframe HR0 HR1 HR2 HR3 HR4 HR5 HR6 HR7 HR8
-                · iintro Hroot1 Hseg1
-                  dsimp only [finish]; c11_cfg
-                  -- Block 7: count = count + 1;
-                  iapply incCount a2 6 [kOut] 0 hfn2 rfl ir0 ir1 $$ HvarC
-                  iintro HvarC'
-                  iapply wp_transfer_pop_empty a2 20 [⟨19, [(19, slB.aid), (18, slA.aid), (17, slC.aid), (16, slS.aid)]⟩] (.block 6) [kOut] sceneMainFun [19] hfn2 rfl rfl (by simp [a2, a1, C11.Activation.scopePath, C11.commonPrefixLen]); iintro !>
-                  iapply afterA [aRef1] (0 + 1) (nodePtr a.aid tNode []) (.inr rfl) $$ [Hroot1 Hseg1] HlS HvarC' HvarA HvarB
-                  unfold SceneInv
-                  iexists aRef1.ptr, aRef1.ptr
-                  isplitr; · ipureintro; intro y hy; simp only [List.mem_singleton] at hy; subst hy; rfl
-                  · simp only [List.isEmpty_nil, ↓reduceIte]
-                    iframe Hroot1 Hseg1
+                    · iintro _ HR0''; isplitr; · ipureintro; rfl
+                      · iexact HR0'')
+                hloadA2 rfl
+                $$ HR0 HvarA [Hseg0 HR1 HR2 HR3 HR4 HR5 HR6 HR7 HR8 Ha1 HlS HvarC HvarB]
+              iintro HR0 HvarA
+              have hblAL := wp_bind_list (s := Stuckness.NotStuck) (E := ⊤) (Φ := Φ)
+                [C11.Frame.call a2, .stmt a2 (.next 7), kOut]
+                (ExecExpr.bindParams 4 [(7, pNode, .ofPtr (nodePtr slS.aid tScene [.field 0])), (8, pNode, .ofPtr a.ptr)] [] 8 [] [])
+              rw [C11.IrisLogic.plugList_bindParams] at hblAL
+              simp only [attachLastFun, sceneMemSafetyProg_fn_attach_last, qNone_eq, List.zip, List.map, List.zipWith] at hblAL ⊢
+              iapply hblAL
+              let aRef1 : NodeEntry := { aRef2 with refs := 2 - 1 }
+              rw [show a.ptr = aRef1.ptr from rfl]
+              iapply attach_last_spec hprog [] aRef1
+                $$ [HR0 HR1 HR2 HR3 HR4 HR5 HR6 HR7 HR8] Hseg0 Ha1 [HlS HvarC HvarA HvarB]
+              · unfold NodeFields; isplitr; · ipureintro; exact ⟨hvS, ir0, ir1, ir0, ir0⟩
+                · iframe HR0 HR1 HR2 HR3 HR4 HR5 HR6 HR7 HR8
+              · iintro Hroot1 Hseg1
+                dsimp only [finish]; c11_cfg
+                -- Block 7: count = count + 1;
+                have _hc0_r : C11.inRange tInt (0 : Int) = true := ir0
+                have _hc1_r : C11.inRange tInt (0 + 1 : Int) = true := ir1
+                c11_store HvarC
+                c11_cfg
+                iapply wp_transfer_pop_empty a2 20 [⟨19, [(19, slB.aid), (18, slA.aid), (17, slC.aid), (16, slS.aid)]⟩] (.block 6) [kOut] sceneMainFun [19] hfn2 rfl rfl (by simp [a2, a1, C11.Activation.scopePath, C11.commonPrefixLen]); iintro !>
+                iapply afterA [aRef1] (0 + 1) (nodePtr a.aid tNode []) (.inr rfl) $$ [Hroot1 Hseg1] HlS HvarC HvarA HvarB
+                unfold SceneInv
+                iexists aRef1.ptr, aRef1.ptr
+                isplitr; · ipureintro; intro y hy; simp only [List.mem_singleton] at hy; subst hy; rfl
+                · simp only [List.isEmpty_nil, ↓reduceIte]
+                  iframe Hroot1 Hseg1
 
 /-- End-to-end adequacy theorem for the Proscenium scene-graph memory-safety port:
     starting from `initState sceneMemSafetyProg cfg = .ok σ0`, every execution under

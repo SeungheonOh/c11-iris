@@ -920,33 +920,39 @@ theorem RBDataRawFrom_pop (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState)
   simpa only [RBDataRawFrom, rbDataElemPtr, Nat.sub_sub] using
     ArrayRawFrom_head (GF := GF) aid am Eeff root (basePath ++ [.field 0]) tUInt32 k (8 - k) (by omega)
 
--- Clean separating `WPΔ` load helper: `ep` owns its own resource `R` (e.g., parameter slot `rb`).
-private theorem wpΔ_load_int_ro_sep (a : Activation) (am : AllocMeta) (Eeff : EffTypeState)
-    (p : PtrVal) (τi : IntType) (n : Int) (q : Qp) (ep : Term) (R : IProp GF)
-    {E : CoPset} {Φ : Val → IProp GF} :
-    R -∗ PointsTo (GF := GF) am Eeff p (.int τi) q (.specified (.int τi n)) -∗
-    (R -∗ C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly E (.expr a ep [])
-      (fun v => iprop(⌜v = .ofPtr p⌝ ∗ R))) -∗
-    (R -∗ PointsTo am Eeff p (.int τi) q (.specified (.int τi n)) -∗ Φ (.ofInt τi n)) -∗
-    C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly E (.expr a (.load (.int τi) ep) []) Φ := by
-  iintro HR Hpt hep Hcont
-  iapply wpΔ_step_det_pure rfl (by intro r h; cases h) (fun _ _ _ => rfl)
-  iintro !>
-  have hb := wpΔ_bind_frame (GF := GF) (E := E) (Φ := Φ) (δ := C11.Bound.readOnly)
-    (.expr a (.load (.int τi))) (.expr a ep [])
-  dsimp only [plug, List.nil_append] at hb
-  iapply hb
-  iapply wpΔ_wand $$ [HR hep] [Hpt Hcont]
-  · iapply hep $$ HR
-  · iintro %v ⟨%hv, HR'⟩
-    subst hv
-    iapply wpΔ_load_int a am Eeff p τi q n [] $$ Hpt
-    iintro !> Hpt'
-    dsimp only [finish]
-    c11_val
-    have : Val.loaded (.specified (.int τi n)) = .ofInt τi n := rfl
-    rw [this]
-    iapply Hcont $$ HR' Hpt'
+-- -------------------------------------------------------------------------
+-- `StoreOK` & `arrayDecay`/`arrayShift` helpers for `c11_store` / `c11_eval`
+-- -------------------------------------------------------------------------
+
+private theorem rb_storeOK_head (w : Bool) (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState)
+    (hte : G.prog.tagEnv = rbTagEnv) (hov : RBOriginValid w am Eeff tRB [] 0) :
+    StoreOK G.prog.tagEnv G.cfg.strictAliasing ⟨rbHeadPtr aid tRB [], am, Eeff⟩ tSize :=
+  ⟨fun a' d i heq => by
+      have ha : a' = aid := by simp [rbHeadPtr] at heq; exact heq.1.symm
+      subst ha; exact (rb_notConst_field w am Eeff tRB [] 0 hov hte).1 a' d i heq,
+   rb_effWrite_head w aid am Eeff tRB [] 0 hte hov⟩
+
+private theorem rb_storeOK_count (w : Bool) (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState)
+    (hte : G.prog.tagEnv = rbTagEnv) (hov : RBOriginValid w am Eeff tRB [] 0) :
+    StoreOK G.prog.tagEnv G.cfg.strictAliasing ⟨rbCountPtr aid tRB [], am, Eeff⟩ tSize :=
+  ⟨fun a' d i heq => by
+      have ha : a' = aid := by simp [rbCountPtr] at heq; exact heq.1.symm
+      subst ha; exact (rb_notConst_field w am Eeff tRB [] 0 hov hte).2.1 a' d i heq,
+   rb_effWrite_count w aid am Eeff tRB [] 0 hte hov⟩
+
+private theorem rb_storeOK_data (w : Bool) (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState)
+    (k : Nat) (hk : k < 8)
+    (hte : G.prog.tagEnv = rbTagEnv) (hov : RBOriginValid w am Eeff tRB [] 0) :
+    StoreOK G.prog.tagEnv G.cfg.strictAliasing ⟨rbDataElemPtr aid tRB [] k, am, Eeff⟩ tUInt32 :=
+  ⟨fun a' d i heq => by
+      have ha : a' = aid := by simp [rbDataElemPtr] at heq; exact heq.1.symm
+      subst ha; exact (rb_notConst_field w am Eeff tRB [] 0 hov hte).2.2 k a' d i heq,
+   rb_effWrite_data w aid am Eeff tRB [] 0 k hk hte hov⟩
+
+private theorem rb_tmod_8 (n : Nat) : Int.tmod (Int.ofNat n) 8 = Int.ofNat (n % 8) := by
+  change (n : Int).tmod (8 : Nat) = ((n % 8 : Nat) : Int)
+  rw [Int.tmod_eq_emod_of_nonneg (Int.natCast_nonneg n)]
+  exact (Int.natCast_emod n 8).symm
 
 -- -------------------------------------------------------------------------
 -- Modular Spec 1: `rb_size`
@@ -965,93 +971,31 @@ private theorem rb_size_rep_spec (hprog : G.prog = ringBufProg)
         ringBufProg_fn_rb_size.constParams)
       @ Stuckness.NotStuck; ⊤ {{ Φ }} := by
   have htag : G.prog.tagEnv = rbTagEnv := by rw [hprog]; rfl
-  have hszP : sizeof G.prog.tagEnv pRB = 8 := by rw [htag]; decide
-  have hencP : C11.encodeObj G.prog.tagEnv pRB (.specified (.ptr p)) = some (C11.encodePtr p) :=
-    Examples.Common.encodeObj_ptr_ok G.prog.tagEnv tRB p
-  have hlenP : (C11.encodePtr p).length = 8 := C11.encodePtr_length p
-  have hrepP : C11.Represents G.prog.tagEnv pRB (C11.encodePtr p) (.specified (.ptr p)) :=
-    Examples.Common.represents_ptr_ok G.prog.tagEnv tRB p hszP
   iintro Hrb Hcont
   unfold RingBufRep
   icases Hrb with ⟨%aid, %am, %Eeff, %root, %basePath, %baseOff, %arr, %head,
     %⟨hp, hov, hhead, hlen, harr, hfifo⟩, Hdata, Hhead, Hcount⟩
   have hroot := hov.2.1; have hbp := hov.2.2.1; have hbo := hov.2.2.2.1
   subst hroot hbp hbo hp
-  iapply wp_bindParams_cons_var 3 8 pRB (.ofPtr (.obj aid (.single tRB []) 0))
-    (.specified (.ptr (.obj aid (.single tRB []) 0))) [] []
-    ringBufProg_fn_rb_size.entry ks ringBufProg_fn_rb_size.constParams
-    (C11.encodePtr (.obj aid (.single tRB []) 0)) rfl (by omega) hencP (by omega) hrepP
-  iintro !> %slP %⟨hdP, htP, _hroP⟩ HvarP
-  iapply wp_bindParams_nil_any 3 [(8, slP.aid)] ringBufProg_fn_rb_size.entry ks
-    ringBufProg_fn_rb_size.constParams
-  iintro !>
-  let a0 : Activation := ⟨some 3, [], [(8, slP.aid)]⟩
-  let a1 : Activation := ⟨some 3, [⟨7, []⟩], [(8, slP.aid)]⟩
-  have hfn0 : a0.fn.bind (C11.lookupFunById G.prog) = some ringBufProg_fn_rb_size := by rw [hprog]; rfl
-  have hfn1 : a1.fn.bind (C11.lookupFunById G.prog) = some ringBufProg_fn_rb_size := by rw [hprog]; rfl
-  have hentry : ringBufProg_fn_rb_size.entry = 1 := rfl
-  rw [hentry]
-  iapply wp_transfer_enter a0 1 7 ringBufProg_fn_rb_size ringBufProg_fn_rb_size.blocks[1]
-    { id := 7, decls := [] } ks hfn0 rfl rfl rfl rfl
-  iintro !>
-  iapply wp_enterScope_nil
-  iintro !>
-  iapply wp_transfer_block a1 1 ks ringBufProg_fn_rb_size ringBufProg_fn_rb_size.blocks[1] hfn1 rfl rfl
-  iintro !>
-  iapply wp_stmt_ret_some a1 1 _ ks ringBufProg_fn_rb_size ringBufProg_fn_rb_size.blocks[1] hfn1 rfl rfl
-  iintro !>
+  c11_enter_fn [HvarP]
+  rename_i aid_8
   have hclRange : inRange tULong (Int.ofNat elems.length) = true :=
     inRange_ulong_of_lt elems.length (by
       have hcap : RB_CAPACITY = 8 := rfl
       have hbig : 8 < 2 ^ 64 := by decide
       omega)
-  have hvtaC := rb_vta_count writable aid am Eeff tRB [] 0 htag hov
-  ihave HptC : PointsTo am Eeff (rbCountPtr aid tRB []) tSize q (.specified (.int tULong (Int.ofNat elems.length))) $$ [Hcount]
-  · iapply slice_ulong_to_wpt aid am Eeff 40 (rbCountPtr aid tRB []) q (Int.ofNat elems.length) hvtaC hclRange
-    iexact Hcount
-  have hshifts := rb_shifts_ok aid am htag
-  have hheadLen : (encodeInt tULong (Int.ofNat head)).length = 8 := encodeInt_length tULong _
-  have hloadP : ⊢ ROEval (GF := GF) ⊤ a1 (.load pRB (.localAddr 8))
-      (.ofPtr (.obj aid (.single tRB []) 0))
-      (Var slP (.specified (.ptr (.obj aid (.single tRB []) 0)))) := by
-    simpa only [hdP] using roEval_load_var_ptr a1 slP qNone tRB (.obj aid (.single tRB []) 0)
-      ringBufProg_fn_rb_size htP hfn1 (by rw [hdP]; rfl) (by rw [hdP]; rfl)
-  iapply wp_expr_ro a1 _ (Frame.stmt a1 .ret :: ks)
-  simp only [tULong_eq, qNone_eq]
-  ihave HR_sz : iprop(Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-      Slice aid 32 q am Eeff (encodeInt tULong (Int.ofNat head))) $$ [HvarP Hhead]
-  · iframe HvarP Hhead
-  iapply wpΔ_load_int_ro_sep a1 am Eeff (rbCountPtr aid tRB []) tULong (Int.ofNat elems.length) q
-    (.memberShift (.load pRB (.localAddr 8)) "ring_buffer" "count") _ $$ HR_sz HptC
-  · iintro ⟨Hp, Hh⟩
-    iapply wpΔ_memberShift_ro_sep a1 (.load pRB (.localAddr 8)) "ring_buffer" "count"
-      (.obj aid (.single tRB []) 0) (rbCountPtr aid tRB []) aid 32 q am Eeff
-      (encodeInt tULong (Int.ofNat head)) _ (by omega) hshifts.2.1 $$ Hp Hh
-    · iapply hloadP
-    · iintro Hp' Hh'
-      isplitr; · ipureintro; rfl
-      iframe Hp' Hh'
-  · iintro ⟨HvarP', Hhead'⟩ HptC'
-    dsimp only [finish]
-    iapply wp_resume_stmt_ret; iintro !>
-    iapply wp_transfer_pop_empty a1 7 [] (.ret (.ofInt tULong (Int.ofNat elems.length))) ks
-      ringBufProg_fn_rb_size [] hfn1 rfl rfl (by simp [a1, C11.Activation.scopePath, C11.commonPrefixLen])
-    iintro !>
-    iapply wp_transfer_ret_var a0 slP [] (.ofInt tULong (Int.ofNat elems.length)) ks
-      ringBufProg_fn_rb_size _ hfn0 rfl (by simp [a0, hdP]) $$ HvarP'
-    iintro !>
-    iapply wp_transfer_ret_done { a0 with params := [] } (.ofInt tULong (Int.ofNat elems.length)) ks rfl rfl
-    iintro !>
-    dsimp only [finish]
-    iapply Hcont
-    · ipureintro; exact hlen
-    · iexists aid, am, Eeff, tRB, [], 0, arr, head
-      isplitr [Hdata Hhead' HptC']
-      · ipureintro; exact ⟨rfl, hov, hhead, hlen, harr, hfifo⟩
-      · iapply rb_unpack_int_ro aid am Eeff (rbCountPtr aid tRB []) tULong q 40 (Int.ofNat elems.length)
-          (rb_loc_unique_count aid am Eeff htag) $$ HptC'
-        iintro Hcount'
-        iframe Hdata Hhead' Hcount'
+  have _hvtaC := rb_vta_count writable aid am Eeff tRB [] 0 htag hov
+  have _hmsC := (rb_shifts_ok aid am htag).2.1
+  simp only [qNone_eq]
+  c11_eval
+  c11_return
+  dsimp only [finish]
+  iapply Hcont
+  · ipureintro; exact hlen
+  · iexists aid, am, Eeff, tRB, [], 0, arr, head
+    isplitr [Hdata Hhead Hcount]
+    · ipureintro; exact ⟨rfl, hov, hhead, hlen, harr, hfifo⟩
+    · iframe Hdata Hhead Hcount
 
 /-- `rb_size` is memory safe for any readable share `q` of an initialized ring
     buffer and returns `elems.length` (guaranteed `≤ RB_CAPACITY`). -/
@@ -1068,206 +1012,6 @@ theorem rb_size_spec (hprog : G.prog = ringBufProg)
   rb_size_rep_spec hprog false p q elems ks
 
 -- -------------------------------------------------------------------------
--- Reusable `WPΔ` Address & Ownership Helpers
--- -------------------------------------------------------------------------
-
-/-- Evaluate `rb->head` or `rb->count` address using an abstract `ROEval` for `rb`
-    and one live witness `Slice`. -/
-private theorem wpΔ_rb_field_addr (a : Activation) (didP : DeclId) (RP : IProp GF)
-    (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState) (offW : Nat) (qW : Qp)
-    (bsW : List MemByte) (fld : String) (pField : PtrVal)
-    {E : CoPset} {Φ : Val → IProp GF}
-    (hneW : bsW.length > 0)
-    (hms : ∀ m, C11.requireLive m aid = .ok am →
-      C11.memberShift G.prog.tagEnv m (.obj aid (.single tRB []) 0) "ring_buffer" fld = .ok pField)
-    (hloadP : ⊢ C11.IrisLogic.ROEval (GF := GF) E a (.load pRB (.localAddr didP))
-      (.ofPtr (.obj aid (.single tRB []) 0)) RP) :
-    RP -∗
-    Slice aid offW qW am Eeff bsW -∗
-    (RP -∗ Slice aid offW qW am Eeff bsW -∗ Φ (.ofPtr pField)) -∗
-    C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly E
-      (.expr a (.memberShift (.load pRB (.localAddr didP)) "ring_buffer" fld) []) Φ := by
-  iintro HP HsW HΦ
-  iapply wpΔ_memberShift_ro_sep a (.load pRB (.localAddr didP)) "ring_buffer" fld
-    (.obj aid (.single tRB []) 0) pField aid offW qW am Eeff bsW _ hneW hms
-    $$ HP HsW
-  · iapply hloadP
-  · iexact HΦ
-
-/-- Evaluate `rb->data[ei]` into `rbDataElemPtr aid tRB [] k` using an abstract `ROEval` for `rb`
-    and one live witness `Slice` (internally splits the witness into halves for `arrayShift`
-    and `arrayDecay`/`memberShift`). -/
-private theorem wpΔ_rb_data_elem_addr (a : Activation) (didP : DeclId) (RP : IProp GF)
-    (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState) (offW : Nat) (qW : Qp)
-    (bsW : List MemByte) (ei : Term) (k : Nat) (R2 : IProp GF)
-    {E : CoPset} {Φ : Val → IProp GF}
-    (htag : G.prog.tagEnv = rbTagEnv)
-    (hk : k < 8) (hneW : bsW.length > 0)
-    (hloadP : ⊢ C11.IrisLogic.ROEval (GF := GF) E a (.load pRB (.localAddr didP))
-      (.ofPtr (.obj aid (.single tRB []) 0)) RP)
-    (hei : ⊢ C11.IrisLogic.ROEval (GF := GF) E a ei (.ofInt tULong (Int.ofNat k)) R2) :
-    RP -∗
-    Slice aid offW qW am Eeff bsW -∗
-    R2 -∗
-    (RP -∗ Slice aid offW qW am Eeff bsW -∗ R2 -∗ Φ (.ofPtr (rbDataElemPtr aid tRB [] k))) -∗
-    C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly E
-      (.expr a (.arrayShift (.arrayDecay (.memberShift (.load pRB (.localAddr didP)) "ring_buffer" "data")) ei) []) Φ := by
-  have hsh := rb_shifts_ok aid am htag
-  have hsm := Slice_split_merge (GF := GF) aid offW am Eeff bsW (Qp.half qW) (Qp.half qW)
-  have hmp := hsm.mp; rw [Qp.half_add_half qW] at hmp
-  have hmpr := hsm.mpr; rw [Qp.half_add_half qW] at hmpr
-  iintro HP HsW HR2 HΦ
-  icases hmp $$ HsW with ⟨Hs1, Hs2⟩
-  ihave HR1 : iprop(RP ∗ Slice aid offW (Qp.half qW) am Eeff bsW) $$ [HP Hs1]
-  · iframe HP Hs1
-  iapply wpΔ_arrayShift_ro_sep a
-    (.arrayDecay (.memberShift (.load pRB (.localAddr didP)) "ring_buffer" "data")) ei
-    (rbDataElemPtr aid tRB [] 0) (rbDataElemPtr aid tRB [] k) tULong (Int.ofNat k)
-    aid offW (Qp.half qW) am Eeff bsW
-    iprop(RP ∗ Slice aid offW (Qp.half qW) am Eeff bsW)
-    R2 hneW (hsh.2.2.2.2 k hk)
-    $$ HR1 HR2 Hs2
-  · iintro ⟨Hp, Hs1'⟩
-    have hsm1 := Slice_split_merge (GF := GF) aid offW am Eeff bsW
-      (Qp.half (Qp.half qW)) (Qp.half (Qp.half qW))
-    have hmp1 := hsm1.mp; rw [Qp.half_add_half (Qp.half qW)] at hmp1
-    have hmpr1 := hsm1.mpr; rw [Qp.half_add_half (Qp.half qW)] at hmpr1
-    icases hmp1 $$ Hs1' with ⟨Hs1a, Hs1b⟩
-    ihave HR1a : iprop(RP ∗ Slice aid offW (Qp.half (Qp.half qW)) am Eeff bsW) $$ [Hp Hs1a]
-    · iframe Hp Hs1a
-    iapply wpΔ_arrayDecay_ro_sep a
-      (.memberShift (.load pRB (.localAddr didP)) "ring_buffer" "data")
-      (rbDataFieldPtr aid tRB []) (rbDataElemPtr aid tRB [] 0)
-      aid offW (Qp.half (Qp.half qW)) am Eeff bsW
-      iprop(RP ∗ Slice aid offW (Qp.half (Qp.half qW)) am Eeff bsW)
-      hneW hsh.2.2.2.1
-      $$ HR1a Hs1b
-    · iintro ⟨Hp', Hs1a'⟩
-      iapply wpΔ_rb_field_addr a didP RP aid am Eeff offW (Qp.half (Qp.half qW)) bsW
-        "data" (rbDataFieldPtr aid tRB []) hneW hsh.2.2.1 hloadP
-        $$ Hp' Hs1a'
-      iintro Hp'' Hs1a''
-      isplitr
-      · ipureintro; rfl
-      · iframe Hp'' Hs1a''
-    · iintro ⟨Hp', Hs1a'⟩ Hs1b'
-      isplitr
-      · ipureintro; rfl
-      · ihave Hs1'' : Slice aid offW (Qp.half qW) am Eeff bsW $$ [Hs1a' Hs1b']
-        · iapply hmpr1; iframe Hs1a' Hs1b'
-        · iframe Hp' Hs1''
-  · iintro HR2_in
-    iapply hei $$ HR2_in
-  · iintro ⟨Hp', Hs1'⟩ HR2' Hs2'
-    ihave HsW' : Slice aid offW qW am Eeff bsW $$ [Hs1' Hs2']
-    · iapply hmpr; iframe Hs1' Hs2'
-    · iapply HΦ $$ Hp' HsW' HR2'
-
-/-- Split a `PointsTo` into two half-shares and merge them back (fixed `am`, `Eeff`, `aid`, `off`). -/
-private theorem rb_PointsTo_split_half (am : AllocMeta) (Eeff : EffTypeState) (p : PtrVal)
-    (τ : CType) (v : LoadedVal) :
-    PointsTo (GF := GF) am Eeff p τ 1 v ⊢
-      PointsTo am Eeff p τ (Qp.half 1) v ∗ PointsTo am Eeff p τ (Qp.half 1) v := by
-  have h := (C11.IrisLogic.PointsTo_split_merge (GF := GF) am Eeff p τ v (Qp.half 1) (Qp.half 1)).mp
-  rwa [Qp.half_add_half 1] at h
-
-private theorem rb_PointsTo_merge_half (am : AllocMeta) (Eeff : EffTypeState) (p : PtrVal)
-    (τ : CType) (v : LoadedVal) (_aid : AllocId) (_off : Nat) (_bs : List MemByte)
-    (_hloc : ∀ a' o', C11.IrisLogic.validTypedAccess G.prog.tagEnv am Eeff p τ a' o' → a' = _aid ∧ o' = _off)
-    (_hrep : ∀ bs', C11.Represents G.prog.tagEnv τ bs' v → bs' = _bs) :
-    PointsTo (GF := GF) am Eeff p τ (Qp.half 1) v ∗ PointsTo am Eeff p τ (Qp.half 1) v ⊢
-      PointsTo am Eeff p τ 1 v := by
-  have h := (C11.IrisLogic.PointsTo_split_merge (GF := GF) am Eeff p τ v (Qp.half 1) (Qp.half 1)).mpr
-  rwa [Qp.half_add_half 1] at h
-
-private theorem rb_wpt_to_pt (am : AllocMeta) (Eeff : EffTypeState) (p : PtrVal)
-    (τ : CType) (q : Qp) (v : LoadedVal) :
-    WritablePointsTo (GF := GF) am Eeff p τ q v ⊢
-      ⌜am.readOnly = false⌝ ∗ PointsTo am Eeff p τ q v := by
-  unfold WritablePointsTo; iintro H; iexact H
-
-private theorem rb_pt_unpack (am : AllocMeta) (Eeff : EffTypeState) (p : PtrVal)
-    (τ : CType) (q : Qp) (v : LoadedVal) :
-    PointsTo (GF := GF) am Eeff p τ q v ⊢
-      ∃ (aid : AllocId) (off : Nat) (bs : List MemByte),
-        ⌜C11.IrisLogic.validTypedAccess G.prog.tagEnv am Eeff p τ aid off ∧
-         bs.length = sizeof G.prog.tagEnv τ ∧
-         C11.Represents G.prog.tagEnv τ bs v⌝ ∗
-        Slice aid off q am Eeff bs := by
-  unfold PointsTo; iintro H; iexact H
-
-/-- Store helper when the RHS (and optionally the LHS address check) reads the same
-    location being overwritten: splits `PointsTo ... 1` into two `Qp.half 1` shares
-    across `unseq`, merges them back, and executes `wp_store_compat`. -/
-private theorem wp_store_compat_read_self (a : Activation) (am : AllocMeta) (Eeff : EffTypeState)
-    (p : PtrVal) (τ : CType) (oldV newV : LoadedVal) (newBs : List MemByte)
-    (ep ev : Term) (ks : List Frame) (R1 R2 : IProp GF)
-    (aid : AllocId) (off : Nat) (oldBs : List MemByte)
-    {E : CoPset} {Φ : Val → IProp GF}
-    (hro : am.readOnly = false)
-    (hloc : ∀ a' o', C11.IrisLogic.validTypedAccess G.prog.tagEnv am Eeff p τ a' o' → a' = aid ∧ o' = off)
-    (hrep_old : ∀ bs', C11.Represents G.prog.tagEnv τ bs' oldV → bs' = oldBs)
-    (hnotConst : ∀ aid dom idx, p = .obj aid dom idx →
-      C11.pathIsConst G.prog.tagEnv am.origin (C11.accessPathOf dom idx) = false)
-    (henc : C11.encodeObj G.prog.tagEnv τ newV = some newBs)
-    (hlen_new : newBs.length = sizeof G.prog.tagEnv τ)
-    (hrep_new : C11.Represents G.prog.tagEnv τ newBs newV)
-    (hstore_eff : ∀ (σ₁ : State) aid dom idx off,
-      p = .obj aid dom idx →
-      (∃ di, C11.resolveDomain G.prog.tagEnv dom = some di ∧ off = di.base + idx * di.stride) →
-      σ₁.mem.effective.get? aid = some Eeff →
-      C11.checkEffectiveWrite G.prog.tagEnv G.cfg.strictAliasing σ₁.mem aid am
-        (C11.accessPathOf dom idx) off τ = .ok Eeff) :
-    R1 -∗ R2 -∗ WritablePointsTo (GF := GF) am Eeff p τ 1 oldV -∗
-    (R1 -∗ PointsTo am Eeff p τ (Qp.half 1) oldV -∗
-      C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly E (.expr a ep [])
-        (fun v => iprop(⌜v = .ofPtr p⌝ ∗ R1 ∗ PointsTo am Eeff p τ (Qp.half 1) oldV))) -∗
-    (R2 -∗ PointsTo am Eeff p τ (Qp.half 1) oldV -∗
-      C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly E (.expr a ev [])
-        (fun v => iprop(⌜v = .loaded newV⌝ ∗ R2 ∗ PointsTo am Eeff p τ (Qp.half 1) oldV))) -∗
-    (R1 -∗ R2 -∗ WritablePointsTo am Eeff p τ 1 newV -∗
-      WP (finish (.loaded newV) ks) @ Stuckness.NotStuck; E {{ Φ }}) -∗
-    WP (ExecExpr.expr a (.store τ ep ev) ks) @ Stuckness.NotStuck; E {{ Φ }} := by
-  iintro HR1 HR2 Hwpt hep hev Hcont
-  icases rb_wpt_to_pt am Eeff p τ 1 oldV $$ Hwpt with ⟨_, Hpt⟩
-  icases rb_PointsTo_split_half am Eeff p τ oldV $$ Hpt with ⟨Hpt1, Hpt2⟩
-  iapply C11.IrisLogic.wp_term_store
-  iintro !>
-  have hb := wp_bind_list (s := Stuckness.NotStuck) (E := E) (Φ := Φ) ks
-    (.unseq (.expr a ep []) (.expr a ev []) .empty .empty [] .empty .empty (some (a, τ)))
-  rw [plugList_unseq] at hb
-  iapply hb
-  have hsp := C11.IrisLogic.wp_unseq_store (GF := GF) (E := E)
-    (δ1 := C11.Bound.readOnly) (δ2 := C11.Bound.readOnly)
-    (e1 := .expr a ep []) (e2 := .expr a ev [])
-    (a := a) (τ := τ)
-    (Φ1 := fun v => iprop(⌜v = .ofPtr p⌝ ∗ R1 ∗ PointsTo am Eeff p τ (Qp.half 1) oldV))
-    (Φ2 := fun v => iprop(⌜v = .loaded newV⌝ ∗ R2 ∗ PointsTo am Eeff p τ (Qp.half 1) oldV))
-    (Ψ := fun v => iprop(WP (finish v ks) @ Stuckness.NotStuck; E {{ Φ }}))
-    boundIndep_readOnly (by simp [C11.hasActiveCall])
-  iapply hsp $$ [HR1 Hpt1 hep] [HR2 Hpt2 hev] [Hcont]
-  · iapply hep $$ HR1 Hpt1
-  · iapply hev $$ HR2 Hpt2
-  · iintro %x1 %x2 %hl %hr %pl %pr %⟨_, _, hpl, hpr⟩ ⟨%hx1, HR1', Hpt1'⟩ ⟨%hx2, HR2', Hpt2'⟩
-    subst hx1 hx2
-    have hpw1 := C11.IrisLogic.fpWithin_readOnly_writes_nil hpl
-    have hpw2 := C11.IrisLogic.fpWithin_readOnly_writes_nil hpr
-    have hnoConf : C11.Footprint.conflicts { reads := [], writes := (pl.union pr).writes }
-        (C11.accessWriteEffect G.prog.tagEnv p τ).exposed = false := by
-      simp [C11.Footprint.union, hpw1, hpw2, C11.Footprint.conflicts]
-    ihave HptFull : PointsTo am Eeff p τ 1 oldV $$ [Hpt1' Hpt2']
-    · iapply rb_PointsTo_merge_half am Eeff p τ oldV aid off oldBs hloc hrep_old
-      iframe Hpt1' Hpt2'
-    ihave Hwpt : WritablePointsTo am Eeff p τ 1 oldV $$ [HptFull]
-    · unfold WritablePointsTo; isplitr; · ipureintro; exact hro
-      · iexact HptFull
-    iapply C11.IrisLogic.wp_store_unseq_val a am Eeff p τ oldV newV newBs hl hr pl pr []
-      hnoConf hnotConst henc hlen_new hrep_new hstore_eff $$ Hwpt
-    iintro !> HwptNew
-    c11_val
-    iapply Hcont $$ HR1' HR2' HwptNew
-
--- -------------------------------------------------------------------------
 -- Modular Spec 2: `rb_init`
 -- -------------------------------------------------------------------------
 
@@ -1281,29 +1025,12 @@ theorem rb_init_spec (hprog : G.prog = ringBufProg)
         ringBufProg_fn_rb_init.constParams)
       @ Stuckness.NotStuck; ⊤ {{ Φ }} := by
   have htag : G.prog.tagEnv = rbTagEnv := by rw [hprog]; rfl
-  have hszP : sizeof G.prog.tagEnv pRB = 8 := by rw [htag]; decide
   have hszL : sizeof G.prog.tagEnv tSize = 8 := by rw [htag]; decide
   have hszU : sizeof G.prog.tagEnv tUInt32 = 4 := by rw [htag]; decide
-  have halignL : max 1 (alignof G.prog.tagEnv tSize) = 8 := by rw [htag]; decide
-  have hencP : C11.encodeObj G.prog.tagEnv pRB (.specified (.ptr p)) = some (C11.encodePtr p) :=
-    Examples.Common.encodeObj_ptr_ok G.prog.tagEnv tRB p
-  have hlenP : (C11.encodePtr p).length = 8 := C11.encodePtr_length p
-  have hrepP : C11.Represents G.prog.tagEnv pRB (C11.encodePtr p) (.specified (.ptr p)) :=
-    Examples.Common.represents_ptr_ok G.prog.tagEnv tRB p hszP
   have h0L : inRange tULong 0 = true := by decide
   have h8L : inRange tULong 8 = true := by decide
   have h1L : inRange tULong 1 = true := by decide
   have h0U : inRange tUInt 0 = true := by decide
-  have henc0L : C11.encodeObj G.prog.tagEnv tSize (.specified (.int tULong 0)) = some (encodeInt tULong 0) :=
-    encodeObj_ulong_ok G.prog.tagEnv 0 h0L
-  have hrep0L : C11.Represents G.prog.tagEnv tSize (encodeInt tULong 0) (.specified (.int tULong 0)) :=
-    represents_ulong_ok G.prog.tagEnv 0 h0L
-  have hlen0L : (encodeInt tULong 0).length = 8 := encodeInt_length tULong 0
-  have henc0U : C11.encodeObj G.prog.tagEnv tUInt32 (.specified (.int tUInt 0)) = some (encodeInt tUInt 0) :=
-    encodeObj_uint_ok G.prog.tagEnv 0 h0U
-  have hrep0U : C11.Represents G.prog.tagEnv tUInt32 (encodeInt tUInt 0) (.specified (.int tUInt 0)) :=
-    represents_uint_ok G.prog.tagEnv 0 h0U
-  have hlen0U : (encodeInt tUInt 0).length = 4 := encodeInt_length tUInt 0
   iintro Hraw Hcont
   unfold RBRaw
   icases Hraw with ⟨%aid, %am, %Eeff, %root, %basePath, %baseOff, %lvHead, %lvCount,
@@ -1312,459 +1039,232 @@ theorem rb_init_spec (hprog : G.prog = ringBufProg)
   have hro := hov.2.2.2.2.2.2 rfl
   subst hroot hbp hbo hp
   have hsh := rb_shifts_ok aid am htag
-  have hnc := rb_notConst_field true am Eeff tRB [] 0 hov htag
+  have _hmsH := hsh.1
+  have _hmsC := hsh.2.1
+  have _hmsD := hsh.2.2.1
+  have _hokH := rb_storeOK_head true aid am Eeff htag hov
+  have _hokC := rb_storeOK_count true aid am Eeff htag hov
   -- Bind parameter `rb` (did 1) as bundled `Var`
-  iapply wp_bindParams_cons_var 0 1 pRB (.ofPtr (PtrVal.obj aid (.single tRB []) 0))
-    (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) [] []
-    ringBufProg_fn_rb_init.entry ks ringBufProg_fn_rb_init.constParams
-    (C11.encodePtr (PtrVal.obj aid (.single tRB []) 0))
-    rfl (by omega) hencP (by omega) hrepP
-  iintro !> %slP %⟨hdP, htP, _hroP⟩ HvarP
-  iapply wp_bindParams_nil_any 0 [(1, slP.aid)] ringBufProg_fn_rb_init.entry ks
-    ringBufProg_fn_rb_init.constParams
-  iintro !>
-  let a0 : Activation := ⟨some 0, [], [(1, slP.aid)]⟩
-  have hfn0 : a0.fn.bind (C11.lookupFunById G.prog) = some ringBufProg_fn_rb_init := by
-    rw [hprog]; rfl
-  have hentry : ringBufProg_fn_rb_init.entry = 6 := rfl
-  rw [hentry]
-  iapply wp_transfer_enter a0 6 1 ringBufProg_fn_rb_init ringBufProg_fn_rb_init.blocks[6]
-    { id := 1, decls := [] } ks hfn0 rfl rfl rfl rfl
-  iintro !>
-  iapply wp_enterScope_nil
-  iintro !>
-  let a1 : Activation := ⟨some 0, [⟨1, []⟩], [(1, slP.aid)]⟩
+  c11_enter_fn [HvarP]
+  rename_i aid_1
+  let slP : Slot := ⟨1, aid_1, pRB, false⟩
+  let a1 : Activation := ⟨some 0, [⟨1, []⟩], [(1, aid_1)]⟩
   have hfn1 : a1.fn.bind (C11.lookupFunById G.prog) = some ringBufProg_fn_rb_init := by rw [hprog]; rfl
   have hloadP1 : ⊢ ROEval (GF := GF) ⊤ a1 (.load pRB (.localAddr 1))
       (.ofPtr (.obj aid (.single tRB []) 0))
-      (Var slP (.specified (.ptr (.obj aid (.single tRB []) 0)))) := by
-    simpa only [hdP] using roEval_load_var_ptr a1 slP qNone tRB (.obj aid (.single tRB []) 0)
-      ringBufProg_fn_rb_init htP hfn1 (by rw [hdP]; rfl) (by rw [hdP]; rfl)
+      (Var slP (.specified (.ptr (.obj aid (.single tRB []) 0)))) :=
+    roEval_load_var_ptr a1 slP qNone tRB (.obj aid (.single tRB []) 0)
+      ringBufProg_fn_rb_init rfl hfn1 rfl rfl
   -- Block 6: rb->head = (ulong)(0)
-  c11_cfg
   simp only [qNone_eq]
-  icases rb_wpt_to_pt am Eeff (rbCountPtr aid tRB []) tSize 1 lvCount $$ HcountRaw with ⟨_, HptC_raw⟩
-  icases rb_pt_unpack am Eeff (rbCountPtr aid tRB []) tSize 1 lvCount $$ HptC_raw with ⟨%aC, %oC, %bsC, %⟨hvC, hlenC, hrC⟩, HsC⟩
-  have ⟨haC, hoC⟩ := rb_loc_unique_count aid am Eeff htag aC oC hvC
-  subst aC oC
-  ihave HR_bb6 : iprop(Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-      Slice aid 40 1 am Eeff bsC) $$ [HvarP HsC]
-  · iframe HvarP HsC
-  iapply wp_store_ro_sep a1 am Eeff (rbHeadPtr aid tRB []) tSize lvHead (.specified (.int tULong 0))
-    (encodeInt tULong 0) _ _ (Frame.stmt a1 (.next 5) :: ks)
-    iprop(Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-     Slice aid 40 1 am Eeff bsC) iprop(emp)
-    (fun aid' dom idx heq => by
-      have ha : aid' = aid := by simp [rbHeadPtr] at heq; exact heq.1.symm
-      subst ha; exact hnc.1 aid' dom idx heq)
-    henc0L (by rw [hlen0L, hszL]) hrep0L (rb_effWrite_head true aid am Eeff tRB [] 0 htag hov)
-    $$ HR_bb6 [] HheadRaw
-  · itrivial
-  · iintro ⟨Hp, Hc⟩
-    iapply wpΔ_rb_field_addr a1 1 _ aid am Eeff 40 1 bsC
-      "head" (rbHeadPtr aid tRB []) (by rw [hlenC, hszL]; omega)
-      (by simpa using hsh.1) hloadP1
-      $$ Hp Hc
-    iintro Hp' Hc'
-    isplitr; · ipureintro; rfl
-    · iframe Hp' Hc'
-  · iintro _
-    rw [show Val.loaded (.specified (.int tULong 0)) = .ofInt tULong (C11.convInt tULong 0) from rfl]
-    c11_pures; isplitr; (ipureintro; rfl); itrivial
-  · iintro ⟨HvarP, HsC⟩ _ HheadWpt
-    dsimp only [finish]
-    c11_cfg
-    -- Block 5: rb->count = (ulong)(0)
-    simp only [qNone_eq]
-    iapply rb_unpack_int aid am Eeff (rbHeadPtr aid tRB []) tULong 32 0
-      (rb_loc_unique_head aid am Eeff htag) $$ HheadWpt
-    iintro HsHead
-    ihave HcountWpt : WritablePointsTo am Eeff (rbCountPtr aid tRB []) tSize 1 lvCount $$ [HsC]
-    · unfold WritablePointsTo PointsTo
-      isplitr; · ipureintro; exact hro
-      · iexists aid, 40, bsC; isplitr; · ipureintro; exact ⟨hvC, hlenC, hrC⟩
-        · iexact HsC
-    ihave HR_bb5 : iprop(Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-        Slice aid 32 1 am Eeff (encodeInt tULong 0)) $$ [HvarP HsHead]
-    · iframe HvarP HsHead
-    iapply wp_store_ro_sep a1 am Eeff (rbCountPtr aid tRB []) tSize lvCount (.specified (.int tULong 0))
-      (encodeInt tULong 0) _ _ (Frame.stmt a1 (.next 2) :: ks)
-      iprop(Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-       Slice aid 32 1 am Eeff (encodeInt tULong 0)) iprop(emp)
-      (fun aid' dom idx heq => by
-        have ha : aid' = aid := by simp [rbCountPtr] at heq; exact heq.1.symm
-        subst ha; exact hnc.2.1 aid' dom idx heq)
-      henc0L (by rw [hlen0L, hszL]) hrep0L (rb_effWrite_count true aid am Eeff tRB [] 0 htag hov)
-      $$ HR_bb5 [] HcountWpt
-    · itrivial
-    · iintro ⟨Hp, Hh⟩
-      iapply wpΔ_rb_field_addr a1 1 _ aid am Eeff 32 1 (encodeInt tULong 0)
-        "count" (rbCountPtr aid tRB []) (by rw [hlen0L]; omega)
-        (by simpa using hsh.2.1) hloadP1
-        $$ Hp Hh
-      iintro Hp' Hh'
-      isplitr; · ipureintro; rfl
-      · iframe Hp' Hh'
-    · iintro _
-      rw [show Val.loaded (.specified (.int tULong 0)) = .ofInt tULong (C11.convInt tULong 0) from rfl]
-      c11_pures; isplitr; (ipureintro; rfl); itrivial
-    · iintro ⟨HvarP, HsHead⟩ _ HcountWpt
-      dsimp only [finish]
-      c11_cfg
-      -- Enter for-loop scope 3 (decl 2 : size_t) as bundled `VarRaw` -> Block 2: init i = (ulong)(0)
-      iapply wp_enterScope_cons_raw a1 3 2 tSize [] [] (.block 2) ks (by omega)
-      iintro !> %slI %⟨hdI, htI, hroI⟩ HrawI
+  c11_store HheadRaw
+  c11_cfg
+  -- Block 5: rb->count = (ulong)(0)
+  simp only [qNone_eq]
+  c11_store HcountRaw
+  c11_cfg
+  -- Enter for-loop scope 3 (decl 2 : size_t) as bundled `VarRaw` -> Block 2: init i = (ulong)(0)
+  c11_alloc_locals [HrawI]
+  rename_i aid_2
+  let slI : Slot := ⟨2, aid_2, tSize, false⟩
+  let a3 : Activation := ⟨some 0, [⟨3, [(2, aid_2)]⟩, ⟨1, []⟩], [(1, aid_1)]⟩
+  let a2 : Activation := ⟨some 0, [⟨2, []⟩, ⟨3, [(2, aid_2)]⟩, ⟨1, []⟩], [(1, aid_1)]⟩
+  have hfn3 : a3.fn.bind (C11.lookupFunById G.prog) = some ringBufProg_fn_rb_init := by rw [hprog]; rfl
+  have hfn2 : a2.fn.bind (C11.lookupFunById G.prog) = some ringBufProg_fn_rb_init := by rw [hprog]; rfl
+  have hloadP2 : ⊢ ROEval (GF := GF) ⊤ a2 (.load pRB (.localAddr 1))
+      (.ofPtr (.obj aid (.single tRB []) 0))
+      (Var slP (.specified (.ptr (.obj aid (.single tRB []) 0)))) :=
+    roEval_load_var_ptr a2 slP qNone tRB (.obj aid (.single tRB []) 0)
+      ringBufProg_fn_rb_init rfl hfn2 rfl rfl
+  c11_cfg
+  c11_eval
+  c11_init as HvarI0
+  iapply rb_unpack_int aid am Eeff (rbHeadPtr aid tRB []) tULong 32 0
+    (rb_loc_unique_head aid am Eeff htag) $$ HheadRaw
+  iintro HsHead
+  iapply rb_unpack_int aid am Eeff (rbCountPtr aid tRB []) tULong 40 0
+    (rb_loc_unique_count aid am Eeff htag) $$ HcountRaw
+  iintro HsCount
+  ihave Hinit0 : RBDataInitLoop aid am Eeff tRB [] 0 0 $$ [HdataRaw]
+  · iapply RBDataInitLoop_zero; iexact HdataRaw
+  let Qpost : IProp GF := iprop(WritableRingBuf (PtrVal.obj aid (.single tRB []) 0) [] -∗
+    WP (finish .unit ks) @ Stuckness.NotStuck; ⊤ {{ Φ }})
+  -- Loop invariant over bb1: `for (size_t i = 0; i < 8; i++) { rb->data[i] = 0; }`
+  let I : IProp GF := iprop(
+    ∃ k : Nat, ⌜k ≤ 8⌝ ∗
+      RBDataInitLoop aid am Eeff tRB [] 0 k ∗
+      Slice aid 32 1 am Eeff (encodeInt tULong 0) ∗
+      Slice aid 40 1 am Eeff (encodeInt tULong 0) ∗
+      Var slI (.specified (.int tULong (Int.ofNat k))) ∗
+      Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
+      Qpost)
+  iapply wp_transfer_block a3 1 ks ringBufProg_fn_rb_init ringBufProg_fn_rb_init.blocks[1] hfn3 rfl rfl
+  iintro !>
+  iapply (wp_header_ks ks 1 a3 I ?_)
+  · iintro IH ⟨%k, %hk8, Hloop, HsH, HsC, HvarIk, HvarP, Hcont⟩
+    have hkL : inRange tULong (Int.ofNat k) = true := inRange_ulong_of_lt k (by
+      have hbig : 8 < 2 ^ 64 := by decide
+      omega)
+    have hloadI2 : ⊢ ROEval (GF := GF) ⊤ a2 (.load tSize (.localAddr 2))
+        (.ofInt tULong (Int.ofNat k))
+        (Var slI (.specified (.int tULong (Int.ofNat k)))) :=
+      roEval_load_var_int a2 slI tULong (Int.ofNat k)
+        ringBufProg_fn_rb_init rfl hfn2 rfl rfl
+    iapply wp_stmt_branch a3 1 4 0 _ ks ringBufProg_fn_rb_init ringBufProg_fn_rb_init.blocks[1] hfn3 rfl rfl
+    iintro !>
+    simp only [tULong_eq, tInt_eq]
+    c11_eval
+    by_cases hlt : k < 8
+    · have hltI : Int.ofNat k < (8 : Int) := Int.ofNat_lt.mpr hlt
+      have hcond : (if Int.ofNat k < 8 then (1 : Int) else 0) = 1 := ite_eq_left hltI
+      rw [hcond]
+      iapply wp_resume_branch_true a3 4 0 _ ks (fun _ => by
+        simp [C11.valAsTruthy, Val.ofInt])
+      iintro !>
+      -- Enter scope 2 -> block 4
+      iapply wp_transfer_enter a3 4 2 ringBufProg_fn_rb_init ringBufProg_fn_rb_init.blocks[4]
+        { id := 2, decls := [] } ks hfn3 rfl rfl rfl rfl
+      iintro !>
       iapply wp_enterScope_nil
       iintro !>
-      have hroIF : slI.ro = false := by simpa using hroI
-      let a3 : Activation := ⟨some 0, [⟨3, [(2, slI.aid)]⟩, ⟨1, []⟩], [(1, slP.aid)]⟩
-      let a2 : Activation := ⟨some 0, [⟨2, []⟩, ⟨3, [(2, slI.aid)]⟩, ⟨1, []⟩], [(1, slP.aid)]⟩
-      have hfn3 : a3.fn.bind (C11.lookupFunById G.prog) = some ringBufProg_fn_rb_init := by rw [hprog]; rfl
-      have hfn2 : a2.fn.bind (C11.lookupFunById G.prog) = some ringBufProg_fn_rb_init := by rw [hprog]; rfl
-      have hloadP2 : ⊢ ROEval (GF := GF) ⊤ a2 (.load pRB (.localAddr 1))
-          (.ofPtr (.obj aid (.single tRB []) 0))
-          (Var slP (.specified (.ptr (.obj aid (.single tRB []) 0)))) := by
-        simpa only [hdP] using roEval_load_var_ptr a2 slP qNone tRB (.obj aid (.single tRB []) 0)
-          ringBufProg_fn_rb_init htP hfn2 (by rw [hdP]; rfl) (by rw [hdP]; rfl)
-      c11_cfg
-      c11_step; c11_step; c11_step
-      rw [show Val.ofInt tULong (C11.convInt tULong 0) = Val.loaded (.specified (.int tULong 0)) from rfl]
-      rw [← hdI, show ({ fn := a1.fn, scopes := { id := 3, slots := [(slI.did, slI.aid)] } :: a1.scopes, params := a1.params } : Activation) = a3 by simp [a1, a3, hdI]]
-      iapply wp_resume_initDecl_var a3 slI 1 ringBufProg_fn_rb_init
-        (.specified (.int tULong 0)) (encodeInt tULong 0) ks
-        hfn3 (by rw [hdI]; rfl) (by rw [hdI, htI]; rfl)
-        (by rw [htI]; exact henc0L) (by rw [htI, hlen0L, hszL]) (by rw [htI]; exact hrep0L)
-        $$ HrawI
-      iintro !> HvarI0
-      iapply rb_unpack_int aid am Eeff (rbCountPtr aid tRB []) tULong 40 0
-        (rb_loc_unique_count aid am Eeff htag) $$ HcountWpt
-      iintro HsCount
-      ihave Hinit0 : RBDataInitLoop aid am Eeff tRB [] 0 0 $$ [HdataRaw]
-      · iapply RBDataInitLoop_zero; iexact HdataRaw
-      let Qpost : IProp GF := iprop(WritableRingBuf (PtrVal.obj aid (.single tRB []) 0) [] -∗
-        WP (finish .unit ks) @ Stuckness.NotStuck; ⊤ {{ Φ }})
-      -- Loop invariant over bb1: `for (size_t i = 0; i < 8; i++) { rb->data[i] = 0; }`
-      let I : IProp GF := iprop(
-        ∃ k : Nat, ⌜k ≤ 8⌝ ∗
-          RBDataInitLoop aid am Eeff tRB [] 0 k ∗
-          Slice aid 32 1 am Eeff (encodeInt tULong 0) ∗
-          Slice aid 40 1 am Eeff (encodeInt tULong 0) ∗
-          Var slI (.specified (.int tULong (Int.ofNat k))) ∗
-          Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-          Qpost)
-      iapply wp_transfer_block a3 1 ks ringBufProg_fn_rb_init ringBufProg_fn_rb_init.blocks[1] hfn3 rfl rfl
+      iapply wp_transfer_block a2 4 ks ringBufProg_fn_rb_init ringBufProg_fn_rb_init.blocks[4] hfn2 rfl rfl
       iintro !>
-      iapply (wp_header_ks ks 1 a3 I ?_)
-      · iintro IH ⟨%k, %hk8, Hloop, HsH, HsC, HvarIk, HvarP, Hcont⟩
-        have hkL : inRange tULong (Int.ofNat k) = true := inRange_ulong_of_lt k (by
-          have hbig : 8 < 2 ^ 64 := by decide
-          omega)
-        have hloadI3 : ⊢ ROEval (GF := GF) ⊤ a3 (.load tSize (.localAddr 2))
-            (.ofInt tULong (Int.ofNat k))
-            (Var slI (.specified (.int tULong (Int.ofNat k)))) := by
-          simpa only [hdI] using roEval_load_var_int a3 slI tULong (Int.ofNat k)
-            ringBufProg_fn_rb_init htI hfn3 (by rw [hdI]; rfl) (by rw [hdI]; rfl)
-        have hloadI2 : ⊢ ROEval (GF := GF) ⊤ a2 (.load tSize (.localAddr 2))
-            (.ofInt tULong (Int.ofNat k))
-            (Var slI (.specified (.int tULong (Int.ofNat k)))) := by
-          simpa only [hdI] using roEval_load_var_int a2 slI tULong (Int.ofNat k)
-            ringBufProg_fn_rb_init htI hfn2 (by rw [hdI]; rfl) (by rw [hdI]; rfl)
-        iapply wp_stmt_branch a3 1 4 0 _ ks ringBufProg_fn_rb_init ringBufProg_fn_rb_init.blocks[1] hfn3 rfl rfl
+      -- Block 4: rb->data[i] = (uint)(0)
+      iapply wp_stmt_eval a2 4 3 _ ks ringBufProg_fn_rb_init ringBufProg_fn_rb_init.blocks[4] hfn2 rfl rfl
+      iintro !>
+      simp only [tULong_eq, tUInt_eq, qNone_eq]
+      unfold RBDataInitLoop ArrayInitLoop
+      icases Hloop with ⟨Hdone, Hrem⟩
+      icases RBDataRawFrom_pop aid am Eeff tRB [] k hlt $$ Hrem with ⟨⟨%lvk, HwptK⟩, Hrem'⟩
+      have _hokDk := rb_storeOK_data true aid am Eeff k hlt htag hov
+      have hszU' : (encodeInt tUInt 0).length = sizeof G.prog.tagEnv tUInt32 := by rw [encodeInt_length, hszU]; rfl
+      have hrep0U := represents_uint_ok G.prog.tagEnv 0 h0U
+      have henc0U := encodeObj_uint_ok G.prog.tagEnv 0 h0U
+      have _hdec_k := hsh.2.2.2.1
+      have _hsh_k := hsh.2.2.2.2 k hlt
+      iapply wp_store_ro_sep a2 am Eeff (rbDataElemPtr aid tRB [] k) tUInt32 lvk
+        (.specified (.int tUInt 0)) (encodeInt tUInt 0) _ _ (Frame.stmt a2 (.next 3) :: ks)
+        iprop(Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
+         Slice aid 32 1 am Eeff (encodeInt tULong 0) ∗
+         Var slI (.specified (.int tULong (Int.ofNat k))))
+        iprop(emp)
+        _hokDk.path henc0U hszU' hrep0U _hokDk.stable
+        $$ [HvarP HsH HvarIk] [] HwptK
+      · iframe HvarP HsH HvarIk
+      · itrivial
+      · iintro ⟨Hp, Hh, Hi⟩
+        have hsm := Slice_split_merge (GF := GF) aid 32 am Eeff (encodeInt tULong 0) (Qp.half 1) (Qp.half 1)
+        have hmp := hsm.mp; rw [Qp.half_add_half 1] at hmp
+        have hmpr := hsm.mpr; rw [Qp.half_add_half 1] at hmpr
+        icases hmp $$ Hh with ⟨Hh1, Hh2⟩
+        iapply wpΔ_arrayShift_ro_sep a2 _ _ (rbDataElemPtr aid tRB [] 0) (rbDataElemPtr aid tRB [] k)
+          tULong (Int.ofNat k) aid 32 (Qp.half 1) am Eeff (encodeInt tULong 0)
+          iprop(Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
+                Slice aid 32 (Qp.half 1) am Eeff (encodeInt tULong 0))
+          (Var slI (.specified (.int tULong (Int.ofNat k))))
+          (by rw [encodeInt_length]; decide) _hsh_k
+          $$ [Hp Hh1] Hi Hh2
+        · iframe Hp Hh1
+        · iintro ⟨Hp', Hh1'⟩
+          have hsm1 := Slice_split_merge (GF := GF) aid 32 am Eeff (encodeInt tULong 0)
+            (Qp.half (Qp.half 1)) (Qp.half (Qp.half 1))
+          have hmp1 := hsm1.mp; rw [Qp.half_add_half (Qp.half 1)] at hmp1
+          have hmpr1 := hsm1.mpr; rw [Qp.half_add_half (Qp.half 1)] at hmpr1
+          icases hmp1 $$ Hh1' with ⟨Hh1a, Hh1b⟩
+          iapply wpΔ_arrayDecay_ro_sep a2 _ (rbDataFieldPtr aid tRB []) (rbDataElemPtr aid tRB [] 0)
+            aid 32 (Qp.half (Qp.half 1)) am Eeff (encodeInt tULong 0)
+            iprop(Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
+                  Slice aid 32 (Qp.half (Qp.half 1)) am Eeff (encodeInt tULong 0))
+            (by rw [encodeInt_length]; decide) _hdec_k
+            $$ [Hp' Hh1a] Hh1b
+          · iframe Hp' Hh1a
+          · iintro ⟨Hp'', Hh1a'⟩
+            iapply wpΔ_memberShift_ro_sep a2 _ "ring_buffer" "data"
+              (.obj aid (.single tRB []) 0) (rbDataFieldPtr aid tRB [])
+              aid 32 (Qp.half (Qp.half 1)) am Eeff (encodeInt tULong 0) _
+              (by rw [encodeInt_length]; decide) _hmsD $$ Hp'' Hh1a'
+            · iapply hloadP2
+            · iintro Hp''' Hh1a''; isplitr; · ipureintro; rfl
+              iframe Hp''' Hh1a''
+          · iintro ⟨Hp'', Hh1a'⟩ Hh1b'
+            isplitr; · ipureintro; rfl
+            ihave Hh1'' : Slice aid 32 (Qp.half 1) am Eeff (encodeInt tULong 0) $$ [Hh1a' Hh1b']
+            · iapply hmpr1; iframe Hh1a' Hh1b'
+            iframe Hp'' Hh1''
+        · iapply hloadI2
+        · iintro ⟨Hp', Hh1'⟩ Hi' Hh2'
+          isplitr; · ipureintro; rfl
+          ihave Hh' : Slice aid 32 1 am Eeff (encodeInt tULong 0) $$ [Hh1' Hh2']
+          · iapply hmpr; iframe Hh1' Hh2'
+          iframe Hp' Hh' Hi'
+      · iintro _
+        rw [show ({ signedness := .signed, rank := .int } : IntType) = tInt from rfl]
+        rw [show Val.loaded (.specified (.int tUInt 0)) = .ofInt tUInt (C11.convInt tUInt 0) from rfl]
+        c11_pures; isplitr; (ipureintro; rfl); itrivial
+      · iintro ⟨HvarP, HsH, HvarIk⟩ _ HwptK0
+        dsimp only [finish]
+        c11_cfg
+        -- Exit scope 2 -> Block 3 (in scope 3): i = i + (ulong) 1
+        iapply wp_transfer_pop_empty a2 2 [⟨3, [(2, slI.aid)]⟩, ⟨1, []⟩] (.block 3) ks
+          ringBufProg_fn_rb_init [1, 3] hfn2 rfl rfl (by simp [a2, C11.Activation.scopePath, C11.commonPrefixLen])
         iintro !>
-        iapply wp_expr_ro a3 _ (Frame.stmt a3 (.branch 4 0) :: ks)
-        simp only [tULong_eq, tInt_eq]
-        iapply wpΔ_binOp_ro a3 .lt tULong _ _ (.ofInt tULong (Int.ofNat k)) (.ofInt tULong 8)
-          (.ofInt tInt (if Int.ofNat k < 8 then 1 else 0)) _ iprop(emp)
-          (evalTermBinOp_lt_ulong (Int.ofNat k) 8 hkL h8L)
-          $$ HvarIk []
-        · itrivial
-        · iapply hloadI3
-        · iintro _
-          rw [show Val.ofInt tULong 8 = .ofInt tULong (C11.convInt tULong 8) from rfl]
-          iapply wpΔ_convInt_val_ro a3 tULong tInt 8 iprop(emp) (by decide)
-          itrivial
-        · iintro HvarIk _
-          dsimp only [finish]
-          by_cases hlt : k < 8
-          · have hltI : Int.ofNat k < (8 : Int) := Int.ofNat_lt.mpr hlt
-            have hcond : (if Int.ofNat k < 8 then (1 : Int) else 0) = 1 := ite_eq_left hltI
-            rw [hcond]
-            iapply wp_resume_branch_true a3 4 0 _ ks (fun _ => by
-              simp [C11.valAsTruthy, Val.ofInt])
-            iintro !>
-            -- Enter scope 2 -> block 4
-            iapply wp_transfer_enter a3 4 2 ringBufProg_fn_rb_init ringBufProg_fn_rb_init.blocks[4]
-              { id := 2, decls := [] } ks hfn3 rfl rfl rfl rfl
-            iintro !>
-            iapply wp_enterScope_nil
-            iintro !>
-            iapply wp_transfer_block a2 4 ks ringBufProg_fn_rb_init ringBufProg_fn_rb_init.blocks[4] hfn2 rfl rfl
-            iintro !>
-            -- Block 4: rb->data[i] = (uint)(0)
-            iapply wp_stmt_eval a2 4 3 _ ks ringBufProg_fn_rb_init ringBufProg_fn_rb_init.blocks[4] hfn2 rfl rfl
-            iintro !>
-            simp only [tULong_eq, tUInt_eq, qNone_eq]
-            unfold RBDataInitLoop ArrayInitLoop
-            icases Hloop with ⟨Hdone, Hrem⟩
-            icases RBDataRawFrom_pop aid am Eeff tRB [] k hlt $$ Hrem with ⟨⟨%lvk, HwptK⟩, Hrem'⟩
-            ihave HR_bb4 : iprop(Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-                Slice aid 32 1 am Eeff (encodeInt tULong 0) ∗
-                Var slI (.specified (.int tULong (Int.ofNat k)))) $$ [HvarP HsH HvarIk]
-            · iframe HvarP HsH HvarIk
-            iapply wp_store_ro_sep a2 am Eeff (rbDataElemPtr aid tRB [] k) tUInt32 lvk
-              (.specified (.int tUInt 0)) (encodeInt tUInt 0) _ _ (Frame.stmt a2 (.next 3) :: ks)
-              iprop(Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-               Slice aid 32 1 am Eeff (encodeInt tULong 0) ∗
-               Var slI (.specified (.int tULong (Int.ofNat k))))
-              iprop(emp)
-              (fun aid' dom idx heq => by
-                have ha : aid' = aid := by simp [rbDataElemPtr] at heq; exact heq.1.symm
-                subst ha; exact hnc.2.2 k aid' dom idx heq)
-              henc0U (by rw [hlen0U, hszU]) hrep0U (rb_effWrite_data true aid am Eeff tRB [] 0 k hlt htag hov)
-              $$ HR_bb4 [] HwptK
-            · itrivial
-            · iintro ⟨Hp, Hh, Hi⟩
-              iapply wpΔ_rb_data_elem_addr a2 1 _ aid am Eeff 32 1
-                (encodeInt tULong 0) (.load tSize (.localAddr 2)) k _ htag hlt (by rw [hlen0L]; omega)
-                hloadP2 hloadI2
-                $$ Hp Hh Hi
-              iintro Hp' Hh' Hi'
-              isplitr; · ipureintro; rfl
-              · iframe Hp' Hh' Hi'
-            · iintro _
-              rw [show ({ signedness := .signed, rank := .int } : IntType) = tInt from rfl]
-              rw [show Val.loaded (.specified (.int tUInt 0)) = .ofInt tUInt (C11.convInt tUInt 0) from rfl]
-              iapply wpΔ_convInt_val_ro a2 tUInt tInt 0 iprop(emp) (by decide)
-              itrivial
-            · iintro ⟨HvarP, HsH, HvarIk⟩ _ HwptK0
-              dsimp only [finish]
-              c11_cfg
-              -- Exit scope 2 -> Block 3 (in scope 3): i = i + (ulong) 1
-              iapply wp_transfer_pop_empty a2 2 [⟨3, [(2, slI.aid)]⟩, ⟨1, []⟩] (.block 3) ks
-                ringBufProg_fn_rb_init [1, 3] hfn2 rfl rfl (by simp [a2, C11.Activation.scopePath, C11.commonPrefixLen])
-              iintro !>
-              c11_cfg
-              have hbig : 8 < 2 ^ 64 := by decide
-              have hk1L : inRange tULong (Int.ofNat (k + 1)) = true := inRange_ulong_of_lt (k + 1) (by omega)
-              have hwrap : wrapUnsigned 64 (Int.ofNat k + 1) = Int.ofNat (k + 1) := by
-                have : Int.ofNat k + (1 : Int) = Int.ofNat (k + 1) := rfl
-                rw [this]; exact wrapUnsigned_64_of_nat (k + 1) (by omega)
-              have hevalInc : C11.evalTermBinOp .add tULong (.ofInt tULong (Int.ofNat k)) (.ofInt tULong 1) =
-                  .ok (.ofInt tULong (Int.ofNat (k + 1))) := by
-                rw [evalTermBinOp_add_ulong _ _ hkL h1L, hwrap]
-              have hlocI : ∀ a' o', C11.IrisLogic.validTypedAccess G.prog.tagEnv (slI.meta G.prog.tagEnv)
-                  (.declared tSize) (C11.initialDeclaredPtr slI.aid tSize) tSize a' o' → a' = slI.aid ∧ o' = 0 := by
-                intro a' o' hv
-                refine ⟨hv.1.symm, ?_⟩
-                rcases hv with ⟨_, di, hdom, _, _, hoff, _, _, _⟩
-                rw [htag] at hdom
-                have hdi : di = ⟨0, tSize, 8, 1⟩ := by
-                  have : C11.resolveDomain rbTagEnv (.single tSize []) = some ⟨0, tSize, 8, 1⟩ := by decide
-                  rw [this] at hdom; exact (Option.some.inj hdom).symm
-                subst hdi; simp at hoff; exact hoff
-              have hopenI := (var_open_writable (GF := GF) (sl := slI) (v := .specified (.int tULong (Int.ofNat k))) hroIF).mp
-              simp only [Slot.place, htI] at hopenI
-              icases hopenI $$ HvarIk with ⟨HlI, HwI⟩
-              icases writable_to_wpt $$ HwI with HwptIk
-              have hroIm : (slI.meta G.prog.tagEnv).readOnly = false := hroIF
-              have hloadIPt : ⊢ ROEval (GF := GF) ⊤ a3 (.load tSize (.localAddr 2))
-                  (.ofInt tULong (Int.ofNat k))
-                  (PointsTo (slI.meta G.prog.tagEnv) (.declared tSize)
-                    (C11.initialDeclaredPtr slI.aid tSize) tSize (Qp.half 1) (.specified (.int tULong (Int.ofNat k)))) := by
-                have h := roEval_load_local_pt_int (GF := GF) (E := ⊤) a3 slI tULong (Qp.half 1) (Int.ofNat k)
-                  ringBufProg_fn_rb_init htI hfn3 (by rw [hdI]; rfl) (by rw [hdI]; rfl)
-                simpa only [Slot.place, hdI, htI] using h
-              iapply wp_store_compat_read_self a3 (slI.meta G.prog.tagEnv) (.declared tSize)
-                (C11.initialDeclaredPtr slI.aid tSize)
-                tSize (.specified (.int tULong (Int.ofNat k))) (.specified (.int tULong (Int.ofNat (k + 1))))
-                (encodeInt tULong (Int.ofNat (k + 1))) _ _ (Frame.stmt a3 (.next 1) :: ks) iprop(emp) iprop(emp)
-                slI.aid 0 (encodeInt tULong (Int.ofNat k)) hroIm hlocI (fun bs' hr => rep_int_bytes hr)
-                (rb_notConst_local_ulong slI.aid (slI.meta G.prog.tagEnv) (by simp [Slot.meta, htI]) htag)
-                (encodeObj_ulong_ok G.prog.tagEnv _ hk1L) (by rw [encodeInt_length]; exact hszL.symm)
-                (represents_ulong_ok G.prog.tagEnv _ hk1L) (rb_effWrite_local_ulong slI.aid (slI.meta G.prog.tagEnv) htag)
-                $$ [] [] HwptIk
-              · itrivial
-              · itrivial
-              · iintro _ Ha
-                iapply wpΔ_localAddr_ro a3 2 ringBufProg_fn_rb_init slI.aid tSize hfn3 rfl rfl
-                isplitr; · ipureintro; rfl
-                · isplitr; · itrivial
-                  · iexact Ha
-              · iintro _ Ha
-                iapply wpΔ_binOp_ro a3 .add tULong _ _ (.ofInt tULong (Int.ofNat k)) (.ofInt tULong 1)
-                  (.ofInt tULong (Int.ofNat (k + 1))) _ iprop(emp) hevalInc $$ Ha []
-                · itrivial
-                · iapply hloadIPt
-                · iintro _; iapply wpΔ_val_ro; isplitr; (ipureintro; rfl); itrivial
-                · iintro Ha' _; isplitr; · ipureintro; rfl
-                  · isplitr; · itrivial
-                    · iexact Ha'
-              · iintro _ _ HwptInew
-                dsimp only [finish]
-                iapply wp_resume_stmt_next
-                iintro !>
-                -- Jump back to bb1 (loop invariant at k + 1)
-                iapply wp_transfer_block a3 1 ks ringBufProg_fn_rb_init ringBufProg_fn_rb_init.blocks[1] hfn3 rfl rfl
-                ihave HvarInew : Var slI (.specified (.int tULong (Int.ofNat (k + 1)))) $$ [HlI HwptInew]
-                · iapply (var_open_writable (sl := slI) hroIF).mpr
-                  unfold Writable; dsimp only [Slot.place]
-                  rw [htI]
-                  isplitl [HlI]; · iexact HlI
-                  isplitr
-                  · ipureintro; exact ⟨rb_notConst_local_ulong slI.aid (slI.meta G.prog.tagEnv) (by simp [Slot.meta, htI]) htag,
-                      rb_effWrite_local_ulong slI.aid (slI.meta G.prog.tagEnv) htag⟩
-                  · iexact HwptInew
-                iapply rb_unpack_int aid am Eeff (rbDataElemPtr aid tRB [] k) tUInt (k * 4) 0
-                  (rb_loc_unique_data aid am Eeff k htag) $$ HwptK0
-                iintro HsK0
-                ihave Hdone' : RBDataSlicesFrom aid am Eeff 0 1 (fun _ => 0) 0 (k + 1) $$ [Hdone HsK0]
-                · iapply RBDataSlicesFrom_append_one aid am Eeff 0 1 (fun _ => 0) 0 k $$ Hdone
-                  rw [show 0 + (0 + k) * 4 = k * 4 by omega]
-                  iexact HsK0
-                iapply IH
-                iintro !>
-                iexists (k + 1)
-                isplitr
-                · ipureintro; omega
-                · unfold RBDataInitLoop ArrayInitLoop
-                  iframe Hdone' Hrem' HsH HsC HvarInew HvarP Hcont
-          · have hge : k = 8 := by omega
-            subst hge
-            have hcond : (if Int.ofNat 8 < 8 then (1 : Int) else 0) = 0 := by decide
-            rw [hcond]
-            iapply wp_resume_branch_false a3 4 0 _ ks (fun _ => by
-              simp [C11.valAsTruthy, Val.ofInt])
-            iintro !>
-            -- Exit scope 3 (kill `i`), exit scope 1 -> bb0 -> return unit
-            iapply wp_transfer_pop_var a3 3 slI [] [⟨1, []⟩] (.block 0) ks ringBufProg_fn_rb_init []
-              (.specified (.int tULong 8)) hfn3 (by simp [a3, hdI]) rfl
-              (by simp [a3, C11.Activation.scopePath, C11.commonPrefixLen]) $$ HvarIk
-            iintro !>
-            iapply wp_transfer_pop_empty ⟨some 0, [⟨3, []⟩, ⟨1, []⟩], [(1, slP.aid)]⟩ 3 [⟨1, []⟩] (.block 0) ks
-              ringBufProg_fn_rb_init [] hfn1 rfl rfl (by simp [C11.Activation.scopePath, C11.commonPrefixLen])
-            iintro !>
-            iapply wp_transfer_pop_empty a1 1 [] (.block 0) ks
-              ringBufProg_fn_rb_init [] hfn0 rfl rfl (by simp [a1, C11.Activation.scopePath, C11.commonPrefixLen])
-            iintro !>
-            c11_cfg
-            iapply wp_transfer_ret_var a0 slP [] .unit ks ringBufProg_fn_rb_init
-              (.specified (.ptr (.obj aid (.single tRB []) 0))) hfn0 rfl (by simp [a0, hdP]) $$ HvarP
-            iintro !>
-            c11_cfg
-            dsimp only [Qpost, finish]
-            iapply Hcont
-            unfold WritableRingBuf RingBufRep
-            iexists aid, am, Eeff, tRB, [], 0, (fun _ => 0), 0
-            isplitr [Hloop HsH HsC]
-            · ipureintro
-              refine ⟨rfl, hov, by decide, by decide, fun _ _ => rfl, ?_⟩
-              intro k hk; cases hk
-            · icases RBDataInitLoop_done aid am Eeff tRB [] 0 $$ Hloop with Hdata0
-              iframe Hdata0 HsH HsC
-      · iexists 0; isplitr; · ipureintro; omega
-        · dsimp only [Qpost]; iframe Hinit0 HsHead HsCount HvarI0 HvarP
-          iintro Hrb; dsimp only [finish]; iapply Hcont $$ Hrb
+        c11_cfg
+        have hbig : 8 < 2 ^ 64 := by decide
+        have hk1L : inRange tULong (Int.ofNat (k + 1)) = true := inRange_ulong_of_lt (k + 1) (by omega)
+        have hwrap : wrapUnsigned 64 (Int.ofNat k + 1) = Int.ofNat (k + 1) := by
+          have : Int.ofNat k + (1 : Int) = Int.ofNat (k + 1) := rfl
+          rw [this]; exact wrapUnsigned_64_of_nat (k + 1) (by omega)
+        have hevalInc : C11.evalTermBinOp .add tULong (.ofInt tULong (Int.ofNat k)) (.ofInt tULong 1) =
+            .ok (.ofInt tULong (Int.ofNat (k + 1))) := by
+          rw [evalTermBinOp_add_ulong _ _ hkL h1L, hwrap]
+        c11_store HvarIk
+        rw [show Int.ofNat k + (1 : Int) = Int.ofNat (k + 1) from rfl] at *
+        iapply wp_resume_stmt_next
+        iintro !>
+        iapply wp_transfer_block a3 1 ks ringBufProg_fn_rb_init ringBufProg_fn_rb_init.blocks[1] hfn3 rfl rfl
+        iapply rb_unpack_int aid am Eeff (rbDataElemPtr aid tRB [] k) tUInt (k * 4) 0
+          (rb_loc_unique_data aid am Eeff k htag) $$ HwptK0
+        iintro HsK0
+        ihave Hdone' : RBDataSlicesFrom aid am Eeff 0 1 (fun _ => 0) 0 (k + 1) $$ [Hdone HsK0]
+        · iapply RBDataSlicesFrom_append_one aid am Eeff 0 1 (fun _ => 0) 0 k $$ Hdone
+          rw [show 0 + (0 + k) * 4 = k * 4 by omega]
+          iexact HsK0
+        iapply IH
+        iintro !>
+        iexists (k + 1)
+        isplitr
+        · ipureintro; omega
+        · unfold RBDataInitLoop ArrayInitLoop
+          iframe Hdone' Hrem' HsH HsC HvarIk HvarP Hcont
+    · have hge : k = 8 := by omega
+      subst hge
+      have hcond : (if Int.ofNat 8 < 8 then (1 : Int) else 0) = 0 := by decide
+      rw [hcond]
+      iapply wp_resume_branch_false a3 4 0 _ ks (fun _ => by
+        simp [C11.valAsTruthy, Val.ofInt])
+      iintro !>
+      -- Exit scope 3 (kill `i`), exit scope 1 -> bb0 -> return unit
+      dsimp only [a3]
+      c11_pop_scope
+      c11_cfg
+      c11_return
+      dsimp only [Qpost, finish]
+      iapply Hcont
+      unfold WritableRingBuf RingBufRep
+      iexists aid, am, Eeff, tRB, [], 0, (fun _ => 0), 0
+      isplitr [Hloop HsH HsC]
+      · ipureintro
+        refine ⟨rfl, hov, by decide, by decide, fun _ _ => rfl, ?_⟩
+        intro k hk; cases hk
+      · icases RBDataInitLoop_done aid am Eeff tRB [] 0 $$ Hloop with Hdata0
+        iframe Hdata0 HsH HsC
+  · iexists 0; isplitr; · ipureintro; omega
+    · dsimp only [Qpost]; iframe Hinit0 HsHead HsCount HvarI0 HvarP
+      iintro Hrb; dsimp only [finish]; iapply Hcont $$ Hrb
 
 -- -------------------------------------------------------------------------
 -- Helpers for `rb_push` and `rb_pop`
 -- -------------------------------------------------------------------------
-
-private theorem rb_tmod_8 (n : Nat) : Int.tmod (Int.ofNat n) 8 = Int.ofNat (n % 8) := by
-  change (n : Int).tmod (8 : Nat) = ((n % 8 : Nat) : Int)
-  rw [Int.tmod_eq_emod_of_nonneg (Int.natCast_nonneg n)]
-  exact (Int.natCast_emod n 8).symm
-
-private theorem rb_slice_split_half (aid : AllocId) (off : Nat) (am : AllocMeta)
-    (Eeff : EffTypeState) (bs : List MemByte) (q : Qp) :
-    Slice (GF := GF) aid off q am Eeff bs ⊢
-      Slice aid off (Qp.half q) am Eeff bs ∗ Slice aid off (Qp.half q) am Eeff bs := by
-  have h := (Slice_split_merge (GF := GF) aid off am Eeff bs (Qp.half q) (Qp.half q)).mp
-  rw [Qp.half_add_half q] at h; exact h
-
-private theorem rb_slice_merge_half (aid : AllocId) (off : Nat) (am : AllocMeta)
-    (Eeff : EffTypeState) (bs : List MemByte) (q : Qp) :
-    Slice (GF := GF) aid off (Qp.half q) am Eeff bs ∗ Slice aid off (Qp.half q) am Eeff bs ⊢
-      Slice aid off q am Eeff bs := by
-  have h := (Slice_split_merge (GF := GF) aid off am Eeff bs (Qp.half q) (Qp.half q)).mpr
-  rw [Qp.half_add_half q] at h; exact h
-
-private theorem wpΔ_load_rb_head_ro_sep (a : Activation) (didP : DeclId) (RP : IProp GF)
-    (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState) (qH : Qp) (headVal : Int)
-    (offW : Nat) (qW : Qp) (bsW : List MemByte)
-    {E : CoPset} {Φ : Val → IProp GF}
-    (htag : G.prog.tagEnv = rbTagEnv)
-    (hov : RBOriginValid true am Eeff tRB [] 0)
-    (hhr : inRange tULong headVal = true)
-    (hneW : bsW.length > 0)
-    (hloadP : ⊢ C11.IrisLogic.ROEval (GF := GF) E a (.load pRB (.localAddr didP))
-      (.ofPtr (.obj aid (.single tRB []) 0)) RP) :
-    RP -∗
-    Slice aid offW qW am Eeff bsW -∗
-    Slice aid 32 qH am Eeff (encodeInt tULong headVal) -∗
-    (RP -∗ Slice aid offW qW am Eeff bsW -∗ Slice aid 32 qH am Eeff (encodeInt tULong headVal) -∗
-      Φ (.ofInt tULong headVal)) -∗
-    C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly E
-      (.expr a (.load tSize (.memberShift (.load pRB (.localAddr didP)) "ring_buffer" "head")) []) Φ := by
-  have hsh := rb_shifts_ok aid am htag
-  have hvtaH := rb_vta_head true aid am Eeff tRB [] 0 htag hov
-  iintro HP HsW HsH HΦ
-  ihave HptH : PointsTo am Eeff (rbHeadPtr aid tRB []) tSize qH (.specified (.int tULong headVal)) $$ [HsH]
-  · iapply slice_ulong_to_wpt aid am Eeff 32 (rbHeadPtr aid tRB []) qH headVal hvtaH hhr
-    iexact HsH
-  ihave HR : iprop(RP ∗ Slice aid offW qW am Eeff bsW) $$ [HP HsW]
-  · iframe HP HsW
-  iapply wpΔ_load_int_ro_sep a am Eeff (rbHeadPtr aid tRB []) tULong headVal qH
-    (.memberShift (.load pRB (.localAddr didP)) "ring_buffer" "head") _
-    $$ HR HptH
-  · iintro ⟨Hp, Hw⟩
-    iapply wpΔ_rb_field_addr a didP RP aid am Eeff offW qW bsW
-      "head" (rbHeadPtr aid tRB []) hneW hsh.1 hloadP $$ Hp Hw
-    iintro Hp' Hw'; isplitr; · ipureintro; rfl
-    · iframe Hp' Hw'
-  · iintro ⟨Hp', Hw'⟩ HptH'
-    iapply rb_unpack_int_ro aid am Eeff (rbHeadPtr aid tRB []) tULong qH 32 headVal
-      (rb_loc_unique_head aid am Eeff htag) $$ HptH'
-    iintro HsH'
-    iapply HΦ $$ Hp' Hw' HsH'
-
-private theorem wpΔ_load_rb_count_ro_sep (a : Activation) (didP : DeclId) (RP : IProp GF)
-    (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState) (qC : Qp) (cntVal : Int)
-    (offW : Nat) (qW : Qp) (bsW : List MemByte)
-    {E : CoPset} {Φ : Val → IProp GF}
-    (htag : G.prog.tagEnv = rbTagEnv)
-    (hov : RBOriginValid true am Eeff tRB [] 0)
-    (hcr : inRange tULong cntVal = true)
-    (hneW : bsW.length > 0)
-    (hloadP : ⊢ C11.IrisLogic.ROEval (GF := GF) E a (.load pRB (.localAddr didP))
-      (.ofPtr (.obj aid (.single tRB []) 0)) RP) :
-    RP -∗
-    Slice aid offW qW am Eeff bsW -∗
-    Slice aid 40 qC am Eeff (encodeInt tULong cntVal) -∗
-    (RP -∗ Slice aid offW qW am Eeff bsW -∗ Slice aid 40 qC am Eeff (encodeInt tULong cntVal) -∗
-      Φ (.ofInt tULong cntVal)) -∗
-    C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly E
-      (.expr a (.load tSize (.memberShift (.load pRB (.localAddr didP)) "ring_buffer" "count")) []) Φ := by
-  have hsh := rb_shifts_ok aid am htag
-  have hvtaC := rb_vta_count true aid am Eeff tRB [] 0 htag hov
-  iintro HP HsW HsC HΦ
-  ihave HptC : PointsTo am Eeff (rbCountPtr aid tRB []) tSize qC (.specified (.int tULong cntVal)) $$ [HsC]
-  · iapply slice_ulong_to_wpt aid am Eeff 40 (rbCountPtr aid tRB []) qC cntVal hvtaC hcr
-    iexact HsC
-  ihave HR : iprop(RP ∗ Slice aid offW qW am Eeff bsW) $$ [HP HsW]
-  · iframe HP HsW
-  iapply wpΔ_load_int_ro_sep a am Eeff (rbCountPtr aid tRB []) tULong cntVal qC
-    (.memberShift (.load pRB (.localAddr didP)) "ring_buffer" "count") _
-    $$ HR HptC
-  · iintro ⟨Hp, Hw⟩
-    iapply wpΔ_rb_field_addr a didP RP aid am Eeff offW qW bsW
-      "count" (rbCountPtr aid tRB []) hneW hsh.2.1 hloadP $$ Hp Hw
-    iintro Hp' Hw'; isplitr; · ipureintro; rfl
-    · iframe Hp' Hw'
-  · iintro ⟨Hp', Hw'⟩ HptC'
-    iapply rb_unpack_int_ro aid am Eeff (rbCountPtr aid tRB []) tULong qC 40 cntVal
-      (rb_loc_unique_count aid am Eeff htag) $$ HptC'
-    iintro HsC'
-    iapply HΦ $$ Hp' Hw' HsC'
 
 private theorem rb_notConst_uint (am : AllocMeta) (hte : G.prog.tagEnv = rbTagEnv)
     (hor : am.origin = .declared tUInt32 ∨ am.origin = .heap (some tUInt32)) :
@@ -1831,24 +1331,11 @@ theorem rb_push_spec (hprog : G.prog = ringBufProg)
         ringBufProg_fn_rb_push.entry ks ringBufProg_fn_rb_push.constParams)
       @ Stuckness.NotStuck; ⊤ {{ Φ }} := by
   have htag : G.prog.tagEnv = rbTagEnv := by rw [hprog]; rfl
-  have hszP : sizeof G.prog.tagEnv pRB = 8 := by rw [htag]; decide
-  have hszL : sizeof G.prog.tagEnv tSize = 8 := by rw [htag]; decide
   have hszU : sizeof G.prog.tagEnv tUInt32 = 4 := by rw [htag]; decide
-  have halignL : max 1 (alignof G.prog.tagEnv tSize) = 8 := by rw [htag]; decide
   have hcap : RB_CAPACITY = 8 := rfl
   have hbig : 8 < 2 ^ 64 := by decide
   have h1L : inRange tULong 1 = true := by decide
   have h8L : inRange tULong 8 = true := by decide
-  have hencP : C11.encodeObj G.prog.tagEnv pRB (.specified (.ptr p)) = some (C11.encodePtr p) :=
-    Examples.Common.encodeObj_ptr_ok G.prog.tagEnv tRB p
-  have hlenP : (C11.encodePtr p).length = 8 := C11.encodePtr_length p
-  have hrepP : C11.Represents G.prog.tagEnv pRB (C11.encodePtr p) (.specified (.ptr p)) :=
-    Examples.Common.represents_ptr_ok G.prog.tagEnv tRB p hszP
-  have hencV : C11.encodeObj G.prog.tagEnv tUInt32 (.specified (.int tUInt val)) = some (encodeInt tUInt val) :=
-    encodeObj_uint_ok G.prog.tagEnv val hval
-  have hlenV : (encodeInt tUInt val).length = 4 := encodeInt_length tUInt val
-  have hrepV : C11.Represents G.prog.tagEnv tUInt32 (encodeInt tUInt val) (.specified (.int tUInt val)) :=
-    represents_uint_ok G.prog.tagEnv val hval
   iintro Hrb Hcont
   unfold WritableRingBuf RingBufRep
   icases Hrb with ⟨%aid, %am, %Eeff, %root, %basePath, %baseOff, %arr, %head,
@@ -1857,398 +1344,231 @@ theorem rb_push_spec (hprog : G.prog = ringBufProg)
   have hro := hov.2.2.2.2.2.2 rfl
   subst hroot hbp hbo hp
   have hsh := rb_shifts_ok aid am htag
-  have hnc := rb_notConst_field true am Eeff tRB [] 0 hov htag
+  have _hmsH := hsh.1
+  have _hmsC := hsh.2.1
+  have _hmsD := hsh.2.2.1
+  have _hvtaH := rb_vta_head true aid am Eeff tRB [] 0 htag hov
+  have _hvtaC := rb_vta_count true aid am Eeff tRB [] 0 htag hov
+  have _hokH := rb_storeOK_head true aid am Eeff htag hov
+  have _hokC := rb_storeOK_count true aid am Eeff htag hov
   have hhr : inRange tULong (Int.ofNat head) = true := inRange_ulong_of_lt head (by omega)
   have hcr : inRange tULong (Int.ofNat elems.length) = true := inRange_ulong_of_lt elems.length (by omega)
   -- Bind params `rb` (3) and `value` (4) as bundled `Var`s
-  iapply wp_bindParams_cons_var 1 3 pRB (.ofPtr (PtrVal.obj aid (.single tRB []) 0))
-    (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) [(4, tUInt32, .ofInt tUInt val)] []
-    ringBufProg_fn_rb_push.entry ks ringBufProg_fn_rb_push.constParams
-    (C11.encodePtr (PtrVal.obj aid (.single tRB []) 0)) rfl (by omega) hencP (by omega) hrepP
-  iintro !> %slP %⟨hdP, htP, _hroP⟩ HvarP
-  iapply wp_bindParams_cons_var 1 4 tUInt32 (.ofInt tUInt val) (.specified (.int tUInt val)) [] [(3, slP.aid)]
-    ringBufProg_fn_rb_push.entry ks ringBufProg_fn_rb_push.constParams
-    (encodeInt tUInt val) rfl (by omega) hencV (by omega) hrepV
-  iintro !> %slV %⟨hdV, htV, _hroV⟩ HvarV
-  iapply wp_bindParams_nil_any 1 [(4, slV.aid), (3, slP.aid)] ringBufProg_fn_rb_push.entry ks
-    ringBufProg_fn_rb_push.constParams
-  iintro !>
-  let a0 : Activation := ⟨some 1, [], [(4, slV.aid), (3, slP.aid)]⟩
-  have hfn0 : a0.fn.bind (C11.lookupFunById G.prog) = some ringBufProg_fn_rb_push := by rw [hprog]; rfl
-  have hentry : ringBufProg_fn_rb_push.entry = 6 := rfl
-  rw [hentry]
-  iapply wp_transfer_enter a0 6 3 ringBufProg_fn_rb_push ringBufProg_fn_rb_push.blocks[6]
-    { id := 3, decls := [(5, tSize)] } ks hfn0 rfl rfl rfl rfl
-  iintro !>
-  iapply wp_enterScope_cons_raw a0 3 5 tSize [] [] (.block 6) ks (by omega)
-  iintro !> %slT %⟨hdT, htT, _hroT⟩ HrawT
-  iapply wp_enterScope_nil
-  iintro !>
-  let a1 : Activation := ⟨some 1, [⟨3, [(5, slT.aid)]⟩], [(4, slV.aid), (3, slP.aid)]⟩
-  let a2 : Activation := ⟨some 1, [⟨4, []⟩, ⟨3, [(5, slT.aid)]⟩], [(4, slV.aid), (3, slP.aid)]⟩
+  c11_enter_fn [HvarP, HvarV] [HrawT]
+  rename_i aid_3 aid_4 aid_5
+  let slP : Slot := ⟨3, aid_3, pRB, false⟩
+  let slV : Slot := ⟨4, aid_4, tUInt32, false⟩
+  let slT : Slot := ⟨5, aid_5, tSize, false⟩
+  let a1 : Activation := ⟨some 1, [⟨3, [(5, aid_5)]⟩], [(4, aid_4), (3, aid_3)]⟩
+  let a2 : Activation := ⟨some 1, [⟨4, []⟩, ⟨3, [(5, aid_5)]⟩], [(4, aid_4), (3, aid_3)]⟩
   have hfn1 : a1.fn.bind (C11.lookupFunById G.prog) = some ringBufProg_fn_rb_push := by rw [hprog]; rfl
   have hloadP1 : ⊢ ROEval (GF := GF) ⊤ a1 (.load pRB (.localAddr 3))
       (.ofPtr (.obj aid (.single tRB []) 0))
-      (Var slP (.specified (.ptr (.obj aid (.single tRB []) 0)))) := by
-    simpa only [hdP] using roEval_load_var_ptr a1 slP qNone tRB (.obj aid (.single tRB []) 0)
-      ringBufProg_fn_rb_push htP hfn1 (by rw [hdP]; rfl) (by rw [hdP]; rfl)
-  have hloadP1Pt : ⊢ ROEval (GF := GF) ⊤ a1 (.load pRB (.localAddr 3))
-      (.ofPtr (.obj aid (.single tRB []) 0))
-      (PointsTo (slP.place G.prog.tagEnv).am (.declared pRB)
-        (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
-        (.specified (.ptr (.obj aid (.single tRB []) 0)))) := by
-    have h := roEval_load_local_pt_ptr (GF := GF) (E := ⊤) a1 slP qNone tRB (Qp.half 1)
-      (.obj aid (.single tRB []) 0) ringBufProg_fn_rb_push htP hfn1 (by rw [hdP]; rfl) (by rw [hdP]; rfl)
-    simpa only [hdP, htP] using h
-  have hloadV1 : ⊢ ROEval (GF := GF) ⊤ a1 (.load tUInt32 (.localAddr 4))
-      (.ofInt tUInt val)
-      (Var slV (.specified (.int tUInt val))) := by
-    simpa only [hdV] using roEval_load_var_int a1 slV tUInt val
-      ringBufProg_fn_rb_push htV hfn1 (by rw [hdV]; rfl) (by rw [hdV]; rfl)
+      (Var slP (.specified (.ptr (.obj aid (.single tRB []) 0)))) :=
+    roEval_load_var_ptr a1 slP qNone tRB (.obj aid (.single tRB []) 0)
+      ringBufProg_fn_rb_push rfl hfn1 rfl rfl
   -- Block 6: branch (rb->count == (ulong) 8) 5 4
-  c11_cfg
-  iapply wp_expr_ro a1 _ (Frame.stmt a1 (.branch 5 4) :: ks)
   simp only [qNone_eq]
-  iapply wpΔ_binOp_ro a1 .eq tULong _ _ (.ofInt tULong (Int.ofNat elems.length)) (.ofInt tULong 8)
-    (.ofInt tInt (if Int.ofNat elems.length = 8 then 1 else 0))
-    iprop(Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-          Slice aid 32 1 am Eeff (encodeInt tULong (Int.ofNat head)) ∗
-          Slice aid 40 1 am Eeff (encodeInt tULong (Int.ofNat elems.length)))
-    iprop(emp)
-    (evalTermBinOp_eq_ulong (Int.ofNat elems.length) 8 hcr h8L)
-    $$ [HvarP HsHead HsCount] []
-  · iframe HvarP HsHead HsCount
-  · itrivial
-  · iintro ⟨Hp, Hh, Hc⟩
-    iapply wpΔ_load_rb_count_ro_sep a1 3 _ aid am Eeff 1
-      (Int.ofNat elems.length) 32 1 (encodeInt tULong (Int.ofNat head))
-      htag hov hcr (by rw [encodeInt_length]; decide) hloadP1 $$ Hp Hh Hc
-    iintro Hp' Hh' Hc'; isplitr; · ipureintro; rfl
-    · iframe Hp' Hh' Hc'
-  · iintro _
-    rw [show Val.ofInt tULong 8 = .ofInt tULong (C11.convInt tULong 8) from rfl]
-    c11_pures; isplitr; (ipureintro; rfl); itrivial
-  · iintro ⟨HvarP, HsHead, HsCount⟩ _
+  c11_eval
+  by_cases hfull : elems.length = RB_CAPACITY
+  · -- Full branch: return 0
+    have hcond : (if Int.ofNat elems.length = 8 then (1 : Int) else 0) = 1 := by
+      have heq8 : Int.ofNat elems.length = 8 := by rw [hfull, hcap]; rfl
+      rw [heq8]; decide
+    rw [hcond]
+    iapply wp_resume_branch_true a1 5 4 _ ks (fun _ => by simp [C11.valAsTruthy, Val.ofInt])
+    iintro !>
+    iapply wp_transfer_enter a1 5 4 ringBufProg_fn_rb_push ringBufProg_fn_rb_push.blocks[5]
+      { id := 4, decls := [] } ks hfn1 rfl rfl rfl rfl
+    iintro !>
+    iapply wp_enterScope_nil
+    iintro !>
+    c11_cfg
+    iapply wp_term_val
+    iintro !>
+    dsimp only [finish, a2]
+    c11_return
+    dsimp only [a1]
+    c11_return
     dsimp only [finish]
-    by_cases hfull : elems.length = RB_CAPACITY
-    · -- Full branch: return 0
-      have hcond : (if Int.ofNat elems.length = 8 then (1 : Int) else 0) = 1 := by
-        have heq8 : Int.ofNat elems.length = 8 := by rw [hfull, hcap]; rfl
-        rw [heq8]; decide
-      rw [hcond]
-      iapply wp_resume_branch_true a1 5 4 _ ks (fun _ => by simp [C11.valAsTruthy, Val.ofInt])
-      iintro !>
-      iapply wp_transfer_enter a1 5 4 ringBufProg_fn_rb_push ringBufProg_fn_rb_push.blocks[5]
-        { id := 4, decls := [] } ks hfn1 rfl rfl rfl rfl
-      iintro !>
-      iapply wp_enterScope_nil
-      iintro !>
+    rw [ite_eq_left hfull]
+    iapply Hcont
+    iexists aid, am, Eeff, tRB, [], 0, arr, head
+    isplitr [Hdata HsHead HsCount]
+    · ipureintro; exact ⟨rfl, hov, hhead, hlen, harr, hfifo⟩
+    · iframe Hdata HsHead HsCount
+  · -- Non-full branch: elems.length < 8
+    have hlt8 : elems.length < 8 := by omega
+    have hcond : (if Int.ofNat elems.length = 8 then (1 : Int) else 0) = 0 := by
+      have hne8 : Int.ofNat elems.length ≠ 8 := fun h => by
+        have : elems.length = 8 := Int.ofNat.inj h; omega
+      exact ite_eq_right hne8
+    rw [hcond]
+    iapply wp_resume_branch_false a1 5 4 _ ks (fun _ => by simp [C11.valAsTruthy, Val.ofInt])
+    iintro !>
+    -- Block 4: init tail = (rb->head + rb->count) % (ulong) 8
+    let tail : Nat := (head + elems.length) % 8
+    have htail_lt : tail < 8 := Nat.mod_lt _ (by omega)
+    have hsum_range : inRange tULong (Int.ofNat (head + elems.length)) = true :=
+      inRange_ulong_of_lt (head + elems.length) (by omega)
+    have _htail_range : inRange tULong (Int.ofNat tail) = true :=
+      inRange_ulong_of_lt tail (by omega)
+    have hadd_eval : C11.evalTermBinOp .add tULong (.ofInt tULong (Int.ofNat head)) (.ofInt tULong (Int.ofNat elems.length)) =
+        .ok (.ofInt tULong (Int.ofNat (head + elems.length))) := by
+      rw [evalTermBinOp_add_ulong _ _ hhr hcr]
+      have : Int.ofNat head + Int.ofNat elems.length = Int.ofNat (head + elems.length) := rfl
+      rw [this, wrapUnsigned_64_of_nat _ (by omega)]
+    have hrem_eval : C11.evalTermBinOp .rem tULong (.ofInt tULong (Int.ofNat (head + elems.length))) (.ofInt tULong 8) =
+        .ok (.ofInt tULong (Int.ofNat tail)) := by
+      rw [evalTermBinOp_rem_ulong _ _ hsum_range h8L (by decide), rb_tmod_8]
+    iapply wp_transfer_block a1 4 ks ringBufProg_fn_rb_push ringBufProg_fn_rb_push.blocks[4] hfn1 rfl rfl
+    iintro !>
+    iapply wp_stmt_init a1 4 3 5 _ ks ringBufProg_fn_rb_push ringBufProg_fn_rb_push.blocks[4] hfn1 rfl rfl
+    iintro !>
+    simp only [qNone_eq]
+    have htail_eq : (Int.ofNat head + Int.ofNat elems.length) % 8 = Int.ofNat tail := by
+      dsimp only [tail]
+      change ((head : Int) + (elems.length : Int)) % (8 : Nat) = (((head + elems.length) % 8 : Nat) : Int)
+      omega
+    c11_eval
+    c11_init as HvarT
+    rw [htail_eq] at *
+    have hloadT1 : ⊢ ROEval (GF := GF) ⊤ a1 (.load tSize (.localAddr 5))
+        (.ofInt tULong (Int.ofNat tail))
+        (Var slT (.specified (.int tULong (Int.ofNat tail)))) :=
+      roEval_load_var_int a1 slT tULong (Int.ofNat tail)
+        ringBufProg_fn_rb_push rfl hfn1 rfl rfl
+    -- Block 3: rb->data[tail] = value
+    c11_cfg; simp only [qNone_eq]
+    unfold RBDataSlices RBDataSlicesFrom at *
+    c11_array_acc Hdata at tail as [HslotTail HdataRest]
+    have _hvtaTail := rb_vta_data true aid am Eeff tRB [] 0 tail htail_lt htag hov
+    have _hokTail := rb_storeOK_data true aid am Eeff tail htail_lt htag hov
+    have _hdec := hsh.2.2.2.1
+    have _hshT := hsh.2.2.2.2 tail htail_lt
+    ihave HwptTail : WritablePointsTo am Eeff (rbDataElemPtr aid tRB [] tail) tUInt32 1
+        (.specified (.int tUInt (arr tail))) $$ [HslotTail]
+    · unfold WritablePointsTo; isplitr; · ipureintro; exact hro
+      · iapply slice_uint_to_wpt aid am Eeff (tail * 4) (rbDataElemPtr aid tRB [] tail) 1 (arr tail) _hvtaTail (harr tail htail_lt)
+        rw [Nat.zero_add]; iexact HslotTail
+    iapply wp_store_ro_sep a1 am Eeff (rbDataElemPtr aid tRB [] tail) tUInt32
+      (.specified (.int tUInt (arr tail))) (.specified (.int tUInt val)) (encodeInt tUInt val)
+      _ _ (Frame.stmt a1 (.next 2) :: ks)
+      iprop(Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
+            Slice aid 32 1 am Eeff (encodeInt tULong (Int.ofNat head)) ∗
+            Var slT (.specified (.int tULong (Int.ofNat tail))))
+      iprop(Var slV (.specified (.int tUInt val)))
+      _hokTail.path (encodeObj_uint_ok G.prog.tagEnv val hval)
+      (by rw [encodeInt_length, hszU]; rfl) (represents_uint_ok G.prog.tagEnv val hval) _hokTail.stable
+      $$ [HvarP HsHead HvarT] HvarV HwptTail
+    · iframe HvarP HsHead HvarT
+    · iintro ⟨Hp, Hh, Ht⟩
+      have hsm := Slice_split_merge (GF := GF) aid 32 am Eeff (encodeInt tULong (Int.ofNat head)) (Qp.half 1) (Qp.half 1)
+      have hmp := hsm.mp; rw [Qp.half_add_half 1] at hmp
+      have hmpr := hsm.mpr; rw [Qp.half_add_half 1] at hmpr
+      icases hmp $$ Hh with ⟨Hh1, Hh2⟩
+      iapply wpΔ_arrayShift_ro_sep a1 _ _ (rbDataElemPtr aid tRB [] 0) (rbDataElemPtr aid tRB [] tail)
+        tULong (Int.ofNat tail) aid 32 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat head))
+        iprop(Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
+              Slice aid 32 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat head)))
+        (Var slT (.specified (.int tULong (Int.ofNat tail))))
+        (by rw [encodeInt_length]; decide) _hshT
+        $$ [Hp Hh1] Ht Hh2
+      · iframe Hp Hh1
+      · iintro ⟨Hp', Hh1'⟩
+        have hsm1 := Slice_split_merge (GF := GF) aid 32 am Eeff (encodeInt tULong (Int.ofNat head))
+          (Qp.half (Qp.half 1)) (Qp.half (Qp.half 1))
+        have hmp1 := hsm1.mp; rw [Qp.half_add_half (Qp.half 1)] at hmp1
+        have hmpr1 := hsm1.mpr; rw [Qp.half_add_half (Qp.half 1)] at hmpr1
+        icases hmp1 $$ Hh1' with ⟨Hh1a, Hh1b⟩
+        iapply wpΔ_arrayDecay_ro_sep a1 _ (rbDataFieldPtr aid tRB []) (rbDataElemPtr aid tRB [] 0)
+          aid 32 (Qp.half (Qp.half 1)) am Eeff (encodeInt tULong (Int.ofNat head))
+          iprop(Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
+                Slice aid 32 (Qp.half (Qp.half 1)) am Eeff (encodeInt tULong (Int.ofNat head)))
+          (by rw [encodeInt_length]; decide) _hdec
+          $$ [Hp' Hh1a] Hh1b
+        · iframe Hp' Hh1a
+        · iintro ⟨Hp'', Hh1a'⟩
+          iapply wpΔ_memberShift_ro_sep a1 _ "ring_buffer" "data"
+            (.obj aid (.single tRB []) 0) (rbDataFieldPtr aid tRB [])
+            aid 32 (Qp.half (Qp.half 1)) am Eeff (encodeInt tULong (Int.ofNat head)) _
+            (by rw [encodeInt_length]; decide) _hmsD $$ Hp'' Hh1a'
+          · iapply hloadP1
+          · iintro Hp''' Hh1a''; isplitr; · ipureintro; rfl
+            iframe Hp''' Hh1a''
+        · iintro ⟨Hp'', Hh1a'⟩ Hh1b'
+          isplitr; · ipureintro; rfl
+          ihave Hh1'' : Slice aid 32 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat head)) $$ [Hh1a' Hh1b']
+          · iapply hmpr1; iframe Hh1a' Hh1b'
+          iframe Hp'' Hh1''
+      · iapply hloadT1
+      · iintro ⟨Hp', Hh1'⟩ Ht' Hh2'
+        isplitr; · ipureintro; rfl
+        ihave Hh' : Slice aid 32 1 am Eeff (encodeInt tULong (Int.ofNat head)) $$ [Hh1' Hh2']
+        · iapply hmpr; iframe Hh1' Hh2'
+        iframe Hp' Hh' Ht'
+    · iintro Hv
+      iapply wpΔ_wand $$ [Hv] []
+      · iapply roEval_load_var_int a1 slV tUInt val ringBufProg_fn_rb_push rfl hfn1 rfl rfl $$ Hv
+      · iintro %v ⟨%hv, Hv'⟩; subst hv
+        isplitr; · ipureintro; rfl
+        · iexact Hv'
+    · iintro ⟨HvarP, HsHead, HvarT⟩ HvarV HwptTailNew
+      dsimp only [finish]
       c11_cfg
+      iapply rb_unpack_int aid am Eeff (rbDataElemPtr aid tRB [] tail) tUInt (tail * 4) val
+        (rb_loc_unique_data aid am Eeff tail htag) $$ HwptTailNew
+      iintro HsTailNew
+      let arr' : Nat → Int := fun j => if j = tail then val else arr j
+      ihave HdataNew : RBDataSlices aid am Eeff 0 1 arr' $$ [HdataRest HsTailNew]
+      · unfold RBDataSlices RBDataSlicesFrom; iapply HdataRest $$ %val [HsTailNew]
+        rw [Nat.zero_add]; iexact HsTailNew
+      -- Block 2: rb->count = rb->count + (ulong) 1
+      simp only [qNone_eq]
+      have _hc1r : inRange tULong (Int.ofNat (elems.length + 1)) = true :=
+        inRange_ulong_of_lt (elems.length + 1) (by omega)
+      have hinc_eval : C11.evalTermBinOp .add tULong (.ofInt tULong (Int.ofNat elems.length)) (.ofInt tULong 1) =
+          .ok (.ofInt tULong (Int.ofNat (elems.length + 1))) := by
+        rw [evalTermBinOp_add_ulong _ _ hcr h1L]
+        have : Int.ofNat elems.length + (1 : Int) = Int.ofNat (elems.length + 1) := rfl
+        rw [this, wrapUnsigned_64_of_nat _ (by omega)]
+      c11_store HsCount
+      try rw [show Int.ofNat elems.length + (1 : Int) = Int.ofNat (elems.length + 1) from rfl] at *
+      iapply wp_resume_stmt_next
+      iintro !>
+      -- Block 1: return 1
+      iapply wp_transfer_block a1 1 ks ringBufProg_fn_rb_push ringBufProg_fn_rb_push.blocks[1]
+        hfn1 rfl rfl
+      iintro !>
+      iapply wp_stmt_ret_some a1 1 _ ks ringBufProg_fn_rb_push ringBufProg_fn_rb_push.blocks[1]
+        hfn1 rfl rfl
+      iintro !>
       iapply wp_term_val
       iintro !>
-      dsimp only [finish, a2]
-      c11_cfg
-      iapply wp_transfer_pop_raw a1 3 slT [] [] (.ret (.ofInt tInt 0)) ks
-        ringBufProg_fn_rb_push [] hfn1 (by simp [a1, hdT]) rfl
-        (by simp [a1, C11.Activation.scopePath, C11.commonPrefixLen]) $$ HrawT
-      iintro !>
-      iapply wp_transfer_pop_empty ⟨some 1, [⟨3, []⟩], [(4, slV.aid), (3, slP.aid)]⟩ 3 [] (.ret (.ofInt tInt 0)) ks
-        ringBufProg_fn_rb_push [] hfn0 rfl rfl (by simp [C11.Activation.scopePath, C11.commonPrefixLen])
-      iintro !>
-      iapply wp_transfer_ret_var a0 slV [(3, slP.aid)] (.ofInt tInt 0) ks
-        ringBufProg_fn_rb_push _ hfn0 rfl (by simp [a0, hdV]) $$ HvarV
-      iintro !>
-      iapply wp_transfer_ret_var ⟨some 1, [], [(3, slP.aid)]⟩ slP [] (.ofInt tInt 0) ks
-        ringBufProg_fn_rb_push _ hfn0 rfl (by simp [hdP]) $$ HvarP
-      iintro !>
-      c11_cfg
+      dsimp only [finish, a1]
+      c11_return
       dsimp only [finish]
-      rw [ite_eq_left hfull]
+      rw [ite_eq_right hfull]
       iapply Hcont
-      iexists aid, am, Eeff, tRB, [], 0, arr, head
-      isplitr [Hdata HsHead HsCount]
-      · ipureintro; exact ⟨rfl, hov, hhead, hlen, harr, hfifo⟩
-      · iframe Hdata HsHead HsCount
-    · -- Non-full branch: elems.length < 8
-      have hlt8 : elems.length < 8 := by omega
-      have hcond : (if Int.ofNat elems.length = 8 then (1 : Int) else 0) = 0 := by
-        have hne8 : Int.ofNat elems.length ≠ 8 := fun h => by
-          have : elems.length = 8 := Int.ofNat.inj h; omega
-        exact ite_eq_right hne8
-      rw [hcond]
-      iapply wp_resume_branch_false a1 5 4 _ ks (fun _ => by simp [C11.valAsTruthy, Val.ofInt])
-      iintro !>
-      -- Block 4: init tail = (rb->head + rb->count) % (ulong) 8
-      let tail : Nat := (head + elems.length) % 8
-      have htail_lt : tail < 8 := Nat.mod_lt _ (by omega)
-      have hsum_range : inRange tULong (Int.ofNat (head + elems.length)) = true :=
-        inRange_ulong_of_lt (head + elems.length) (by omega)
-      have htail_range : inRange tULong (Int.ofNat tail) = true :=
-        inRange_ulong_of_lt tail (by omega)
-      have hadd_eval : C11.evalTermBinOp .add tULong (.ofInt tULong (Int.ofNat head)) (.ofInt tULong (Int.ofNat elems.length)) =
-          .ok (.ofInt tULong (Int.ofNat (head + elems.length))) := by
-        rw [evalTermBinOp_add_ulong _ _ hhr hcr]
-        have : Int.ofNat head + Int.ofNat elems.length = Int.ofNat (head + elems.length) := rfl
-        rw [this, wrapUnsigned_64_of_nat _ (by omega)]
-      have hrem_eval : C11.evalTermBinOp .rem tULong (.ofInt tULong (Int.ofNat (head + elems.length))) (.ofInt tULong 8) =
-          .ok (.ofInt tULong (Int.ofNat tail)) := by
-        rw [evalTermBinOp_rem_ulong _ _ hsum_range h8L (by decide), rb_tmod_8]
-      c11_cfg
-      iapply wp_expr_ro a1 _ (Frame.stmt a1 (.initDecl 5 3) :: ks)
-      simp only [qNone_eq]
-      -- Split HvarP, HsHead, HsCount into halves for `rb->head + rb->count`
-      have hshP := var_share_half (GF := GF) slP (.specified (.ptr (.obj aid (.single tRB []) 0)))
-      simp only [htP] at hshP
-      icases hshP $$ HvarP with ⟨HptP1, HptP2, HcloseP⟩
-      icases rb_slice_split_half aid 32 am Eeff (encodeInt tULong (Int.ofNat head)) 1 $$ HsHead with ⟨HsH1, HsH2⟩
-      icases rb_slice_split_half aid 40 am Eeff (encodeInt tULong (Int.ofNat elems.length)) 1 $$ HsCount with ⟨HsC1, HsC2⟩
-      iapply wpΔ_binOp_ro a1 .rem tULong _ _
-        (.ofInt tULong (Int.ofNat (head + elems.length))) (.ofInt tULong 8) (.ofInt tULong (Int.ofNat tail))
-        iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
-                (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-              PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
-                (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-              Slice aid 32 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat head)) ∗
-              Slice aid 32 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat head)) ∗
-              Slice aid 40 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat elems.length)) ∗
-              Slice aid 40 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat elems.length)))
-        iprop(emp) hrem_eval $$ [HptP1 HptP2 HsH1 HsH2 HsC1 HsC2] []
-      · iframe HptP1 HptP2 HsH1 HsH2 HsC1 HsC2
-      · itrivial
-      · iintro ⟨Hp1, Hp2, Hh1, Hh2, Hc1, Hc2⟩
-        iapply wpΔ_binOp_ro a1 .add tULong _ _
-          (.ofInt tULong (Int.ofNat head)) (.ofInt tULong (Int.ofNat elems.length))
-          (.ofInt tULong (Int.ofNat (head + elems.length)))
-          iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
-                  (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-                Slice aid 40 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat elems.length)) ∗
-                Slice aid 32 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat head)))
-          iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
-                  (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-                Slice aid 32 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat head)) ∗
-                Slice aid 40 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat elems.length)))
-          hadd_eval $$ [Hp1 Hc1 Hh1] [Hp2 Hh2 Hc2]
-        · iframe Hp1 Hc1 Hh1
-        · iframe Hp2 Hh2 Hc2
-        · iintro ⟨Hp1, Hc1, Hh1⟩
-          iapply wpΔ_load_rb_head_ro_sep a1 3 _ aid am Eeff (Qp.half 1)
-            (Int.ofNat head) 40 (Qp.half 1) (encodeInt tULong (Int.ofNat elems.length))
-            htag hov hhr (by rw [encodeInt_length]; decide) hloadP1Pt $$ Hp1 Hc1 Hh1
-          iintro Hp1' Hc1' Hh1'; isplitr; · ipureintro; rfl
-          · iframe Hp1' Hc1' Hh1'
-        · iintro ⟨Hp2, Hh2, Hc2⟩
-          iapply wpΔ_load_rb_count_ro_sep a1 3 _ aid am Eeff (Qp.half 1)
-            (Int.ofNat elems.length) 32 (Qp.half 1) (encodeInt tULong (Int.ofNat head))
-            htag hov hcr (by rw [encodeInt_length]; decide) hloadP1Pt $$ Hp2 Hh2 Hc2
-          iintro Hp2' Hh2' Hc2'; isplitr; · ipureintro; rfl
-          · iframe Hp2' Hh2' Hc2'
-        · iintro ⟨Hp1, Hc1, Hh1⟩ ⟨Hp2, Hh2, Hc2⟩
-          isplitr; · ipureintro; rfl
-          · iframe Hp1 Hp2 Hh1 Hh2 Hc1 Hc2
-      · iintro _
-        rw [show Val.ofInt tULong 8 = .ofInt tULong (C11.convInt tULong 8) from rfl]
-        c11_pures; isplitr; (ipureintro; rfl); itrivial
-      · iintro ⟨Hp1, Hp2, Hh1, Hh2, Hc1, Hc2⟩ _
-        dsimp only [finish]
-        rw [show Val.ofInt tULong (Int.ofNat tail) = Val.loaded (.specified (.int tULong (Int.ofNat tail))) from rfl]
-        rw [← hdT]
-        iapply wp_resume_initDecl_var a1 slT 3 ringBufProg_fn_rb_push
-          (.specified (.int tULong (Int.ofNat tail))) (encodeInt tULong (Int.ofNat tail)) ks
-          hfn1 (by rw [hdT]; rfl) (by rw [hdT, htT]; rfl)
-          (by rw [htT]; exact encodeObj_ulong_ok G.prog.tagEnv _ htail_range)
-          (by rw [htT, encodeInt_length, hszL]; rfl)
-          (by rw [htT]; exact represents_ulong_ok G.prog.tagEnv _ htail_range) $$ HrawT
-        iintro !> HvarT
-        have hloadT1 : ⊢ ROEval (GF := GF) ⊤ a1 (.load tSize (.localAddr 5))
-            (.ofInt tULong (Int.ofNat tail))
-            (Var slT (.specified (.int tULong (Int.ofNat tail)))) := by
-          simpa only [hdT] using roEval_load_var_int a1 slT tULong (Int.ofNat tail)
-            ringBufProg_fn_rb_push htT hfn1 (by rw [hdT]; rfl) (by rw [hdT]; rfl)
-        -- Re-merge HvarP, HsHead, HsCount
-        ihave HsHead : Slice aid 32 1 am Eeff (encodeInt tULong (Int.ofNat head)) $$ [Hh1 Hh2]
-        · iapply rb_slice_merge_half; iframe Hh1 Hh2
-        ihave HsCount : Slice aid 40 1 am Eeff (encodeInt tULong (Int.ofNat elems.length)) $$ [Hc1 Hc2]
-        · iapply rb_slice_merge_half; iframe Hc1 Hc2
-        ihave HvarP : Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) $$ [HcloseP Hp1 Hp2]
-        · iapply HcloseP $$ Hp1 Hp2
-        -- Block 3: rb->data[tail] = value
-        c11_cfg
-        simp only [qNone_eq]
-        icases RBDataSlices_acc aid am Eeff 0 1 arr tail htail_lt $$ Hdata with ⟨HslotTail, HdataRest⟩
-        have hvtaTail := rb_vta_data true aid am Eeff tRB [] 0 tail htail_lt htag hov
-        ihave HwptTail : WritablePointsTo am Eeff (rbDataElemPtr aid tRB [] tail) tUInt32 1
-            (.specified (.int tUInt (arr tail))) $$ [HslotTail]
-        · unfold WritablePointsTo; isplitr; · ipureintro; exact hro
-          · iapply slice_uint_to_wpt aid am Eeff (tail * 4) (rbDataElemPtr aid tRB [] tail) 1 (arr tail) hvtaTail (harr tail htail_lt)
-            rw [show 0 + tail * 4 = tail * 4 by omega]; iexact HslotTail
-        iapply wp_store_ro_sep a1 am Eeff (rbDataElemPtr aid tRB [] tail) tUInt32
-          (.specified (.int tUInt (arr tail))) (.specified (.int tUInt val)) (encodeInt tUInt val)
-          _ _ (Frame.stmt a1 (.next 2) :: ks)
-          iprop(Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-                Slice aid 32 1 am Eeff (encodeInt tULong (Int.ofNat head)) ∗
-                Var slT (.specified (.int tULong (Int.ofNat tail))))
-          iprop(Var slV (.specified (.int tUInt val)))
-          (fun aid' dom idx heq => by
-            have ha : aid' = aid := by simp [rbDataElemPtr] at heq; exact heq.1.symm
-            subst ha; exact hnc.2.2 tail aid' dom idx heq)
-          hencV (by rw [hlenV, hszU]) hrepV (rb_effWrite_data true aid am Eeff tRB [] 0 tail htail_lt htag hov)
-          $$ [HvarP HsHead HvarT] HvarV HwptTail
-        · iframe HvarP HsHead HvarT
-        · iintro ⟨Hp, Hh, Ht⟩
-          iapply wpΔ_rb_data_elem_addr a1 3 _ aid am Eeff 32 1
-            (encodeInt tULong (Int.ofNat head)) (.load tSize (.localAddr 5)) tail _
-            htag htail_lt (by rw [encodeInt_length]; decide) hloadP1 hloadT1
-            $$ Hp Hh Ht
-          iintro Hp' Hh' Ht'; isplitr; · ipureintro; rfl
-          · iframe Hp' Hh' Ht'
-        · iintro Hv
-          iapply wpΔ_wand $$ [Hv] []
-          · iapply hloadV1 $$ Hv
-          · iintro %v ⟨%hv, Hv'⟩; subst hv
-            isplitr; · ipureintro; rfl
-            · iexact Hv'
-        · iintro ⟨HvarP, HsHead, HvarT⟩ HvarV HwptTailNew
-          dsimp only [finish]
-          c11_cfg
-          iapply rb_unpack_int aid am Eeff (rbDataElemPtr aid tRB [] tail) tUInt (tail * 4) val
-            (rb_loc_unique_data aid am Eeff tail htag) $$ HwptTailNew
-          iintro HsTailNew
-          let arr' : Nat → Int := fun j => if j = tail then val else arr j
-          ihave HdataNew : RBDataSlices aid am Eeff 0 1 arr' $$ [HdataRest HsTailNew]
-          · iapply HdataRest
-            rw [show 0 + tail * 4 = tail * 4 by omega]; iexact HsTailNew
-          -- Block 2: rb->count = rb->count + (ulong) 1
-          simp only [qNone_eq]
-          have hc1r : inRange tULong (Int.ofNat (elems.length + 1)) = true :=
-            inRange_ulong_of_lt (elems.length + 1) (by omega)
-          have hinc_eval : C11.evalTermBinOp .add tULong (.ofInt tULong (Int.ofNat elems.length)) (.ofInt tULong 1) =
-              .ok (.ofInt tULong (Int.ofNat (elems.length + 1))) := by
-            rw [evalTermBinOp_add_ulong _ _ hcr h1L]
-            have : Int.ofNat elems.length + (1 : Int) = Int.ofNat (elems.length + 1) := rfl
-            rw [this, wrapUnsigned_64_of_nat _ (by omega)]
-          have hvtaC := rb_vta_count true aid am Eeff tRB [] 0 htag hov
-          ihave HwptC : WritablePointsTo am Eeff (rbCountPtr aid tRB []) tSize 1
-              (.specified (.int tULong (Int.ofNat elems.length))) $$ [HsCount]
-          · unfold WritablePointsTo; isplitr; · ipureintro; exact hro
-            · iapply slice_ulong_to_wpt aid am Eeff 40 (rbCountPtr aid tRB []) 1 (Int.ofNat elems.length) hvtaC hcr
-              iexact HsCount
-          have hshP := var_share_half (GF := GF) slP (.specified (.ptr (.obj aid (.single tRB []) 0)))
-          simp only [htP] at hshP
-          icases hshP $$ HvarP with ⟨Hp1, Hp2, HcloseP⟩
-          icases rb_slice_split_half aid 32 am Eeff (encodeInt tULong (Int.ofNat head)) 1 $$ HsHead with ⟨Hh1, Hh2⟩
-          iapply wp_store_compat_read_self a1 am Eeff (rbCountPtr aid tRB []) tSize
-            (.specified (.int tULong (Int.ofNat elems.length))) (.specified (.int tULong (Int.ofNat (elems.length + 1))))
-            (encodeInt tULong (Int.ofNat (elems.length + 1))) _ _ (Frame.stmt a1 (.next 1) :: ks)
-            iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
-                    (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-                  Slice aid 32 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat head)))
-            iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
-                    (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-                  Slice aid 32 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat head)))
-            aid 40 (encodeInt tULong (Int.ofNat elems.length)) hro
-            (rb_loc_unique_count aid am Eeff htag) (fun _ hr => rep_int_bytes hr)
-            (fun aid' dom idx heq => by
-              have ha : aid' = aid := by simp [rbCountPtr] at heq; exact heq.1.symm
-              subst ha; exact hnc.2.1 aid' dom idx heq)
-            (encodeObj_ulong_ok G.prog.tagEnv _ hc1r) (by rw [encodeInt_length]; exact hszL.symm)
-            (represents_ulong_ok G.prog.tagEnv _ hc1r) (rb_effWrite_count true aid am Eeff tRB [] 0 htag hov)
-            $$ [Hp1 Hh1] [Hp2 Hh2] HwptC
-          · iframe Hp1 Hh1
-          · iframe Hp2 Hh2
-          · iintro ⟨Hp1, Hh1⟩ HptCh
-            iapply wpΔ_rb_field_addr a1 3 _ aid am Eeff
-              32 (Qp.half 1) (encodeInt tULong (Int.ofNat head)) "count" (rbCountPtr aid tRB [])
-              (by rw [encodeInt_length]; decide) (by simpa using hsh.2.1) hloadP1Pt $$ Hp1 Hh1
-            iintro Hp1' Hh1'; isplitr; · ipureintro; rfl
-            · iframe Hp1' Hh1' HptCh
-          · iintro ⟨Hp2, Hh2⟩ HptCh
-            iapply wpΔ_binOp_ro a1 .add tULong _ _ (.ofInt tULong (Int.ofNat elems.length)) (.ofInt tULong 1)
-              (.ofInt tULong (Int.ofNat (elems.length + 1)))
-              iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
-                      (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-                    Slice aid 32 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat head)) ∗
-                    PointsTo am Eeff (rbCountPtr aid tRB []) tSize (Qp.half 1)
-                      (.specified (.int tULong (Int.ofNat elems.length))))
-              iprop(emp) hinc_eval $$ [Hp2 Hh2 HptCh] []
-            · iframe Hp2 Hh2 HptCh
-            · itrivial
-            · iintro ⟨Hp2, Hh2, HptCh⟩
-              iapply rb_unpack_int_ro aid am Eeff (rbCountPtr aid tRB []) tULong (Qp.half 1) 40
-                (Int.ofNat elems.length) (rb_loc_unique_count aid am Eeff htag) $$ HptCh
-              iintro HsCh
-              iapply wpΔ_load_rb_count_ro_sep a1 3 _ aid am Eeff (Qp.half 1)
-                (Int.ofNat elems.length) 32 (Qp.half 1) (encodeInt tULong (Int.ofNat head))
-                htag hov hcr (by rw [encodeInt_length]; decide) hloadP1Pt $$ Hp2 Hh2 HsCh
-              iintro Hp2' Hh2' HsCh'; isplitr; · ipureintro; rfl
-              · ihave HptCh' : PointsTo am Eeff (rbCountPtr aid tRB []) tSize (Qp.half 1)
-                    (.specified (.int tULong (Int.ofNat elems.length))) $$ [HsCh']
-                · iapply slice_ulong_to_wpt aid am Eeff 40 (rbCountPtr aid tRB []) (Qp.half 1)
-                    (Int.ofNat elems.length) hvtaC hcr; iexact HsCh'
-                iframe Hp2' Hh2' HptCh'
-            · iintro _; iapply wpΔ_val_ro; isplitr; (ipureintro; rfl); itrivial
-            · iintro ⟨Hp2', Hh2', HptCh'⟩ _; isplitr; · ipureintro; rfl
-              · iframe Hp2' Hh2' HptCh'
-          · iintro ⟨Hp1, Hh1⟩ ⟨Hp2, Hh2⟩ HwptCnew
-            dsimp only [finish]
-            iapply wp_resume_stmt_next
-            iintro !>
-            -- Merge Hp1/Hp2 and Hh1/Hh2
-            ihave HsHeadNew : Slice aid 32 1 am Eeff (encodeInt tULong (Int.ofNat head)) $$ [Hh1 Hh2]
-            · iapply rb_slice_merge_half; iframe Hh1 Hh2
-            ihave HvarPfull : Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) $$ [HcloseP Hp1 Hp2]
-            · iapply HcloseP $$ Hp1 Hp2
-            iapply rb_unpack_int aid am Eeff (rbCountPtr aid tRB []) tULong 40
-              (Int.ofNat (elems.length + 1)) (rb_loc_unique_count aid am Eeff htag) $$ HwptCnew
-            iintro HsCountNew
-            -- Block 1: return 1
-            iapply wp_transfer_block a1 1 ks ringBufProg_fn_rb_push ringBufProg_fn_rb_push.blocks[1]
-              hfn1 rfl rfl
-            iintro !>
-            iapply wp_stmt_ret_some a1 1 _ ks ringBufProg_fn_rb_push ringBufProg_fn_rb_push.blocks[1]
-              hfn1 rfl rfl
-            iintro !>
-            iapply wp_term_val
-            iintro !>
-            dsimp only [finish]
-            iapply wp_resume_stmt_ret
-            iintro !>
-            rw [show Val.loaded (.specified (.int { signedness := .signed, rank := .int } 1)) = Val.ofInt tInt 1 from rfl]
-            iapply wp_transfer_pop_var a1 3 slT [] [] (.ret (.ofInt tInt 1)) ks
-              ringBufProg_fn_rb_push [] (.specified (.int tULong (Int.ofNat tail)))
-              hfn1 (by simp [a1, hdT]) rfl
-              (by simp [a1, C11.Activation.scopePath, C11.commonPrefixLen]) $$ HvarT
-            iintro !>
-            iapply wp_transfer_pop_empty ⟨some 1, [⟨3, []⟩], [(4, slV.aid), (3, slP.aid)]⟩ 3 [] (.ret (.ofInt tInt 1)) ks
-              ringBufProg_fn_rb_push [] hfn0 rfl rfl (by simp [C11.Activation.scopePath, C11.commonPrefixLen])
-            iintro !>
-            iapply wp_transfer_ret_var a0 slV [(3, slP.aid)] (.ofInt tInt 1) ks
-              ringBufProg_fn_rb_push _ hfn0 rfl (by simp [a0, hdV]) $$ HvarV
-            iintro !>
-            iapply wp_transfer_ret_var ⟨some 1, [], [(3, slP.aid)]⟩ slP [] (.ofInt tInt 1) ks
-              ringBufProg_fn_rb_push _ hfn0 rfl (by simp [hdP]) $$ HvarPfull
-            iintro !>
-            c11_cfg
-            dsimp only [finish]
-            rw [ite_eq_right hfull]
-            iapply Hcont
-            iexists aid, am, Eeff, tRB, [], 0, arr', head
-            isplitr [HdataNew HsHeadNew HsCountNew]
-            · ipureintro
-              refine ⟨rfl, hov, hhead, by simp; omega, ?_, ?_⟩
-              · intro j hj; dsimp only [arr']; split
-                · exact hval
-                · exact harr j hj
-              · intro k hk
-                simp only [List.length_append, List.length_singleton] at hk
-                by_cases hke : k < elems.length
-                · have hne : (head + k) % 8 ≠ tail := by
-                    dsimp only [tail]; omega
-                  dsimp only [arr']; rw [hcap, ite_eq_right hne, ← hcap, hfifo k hke, List.getElem_append_left hke]
-                · have hkeq : k = elems.length := by omega
-                  subst hkeq
-                  dsimp only [arr', tail]; simp [hcap]
-            · rw [List.length_append, List.length_singleton]
-              iframe HdataNew HsHeadNew HsCountNew
+      iexists aid, am, Eeff, tRB, [], 0, arr', head
+      isplitr [HdataNew HsHead HsCount]
+      · ipureintro
+        refine ⟨rfl, hov, hhead, by simp; omega, ?_, ?_⟩
+        · intro j hj; dsimp only [arr']; split
+          · exact hval
+          · exact harr j hj
+        · intro k hk
+          simp only [List.length_append, List.length_singleton] at hk
+          by_cases hke : k < elems.length
+          · have hne : (head + k) % 8 ≠ tail := by
+              dsimp only [tail]; omega
+            dsimp only [arr']; rw [hcap, ite_eq_right hne, ← hcap, hfifo k hke, List.getElem_append_left hke]
+          · have hkeq : k = elems.length := by omega
+            subst hkeq
+            dsimp only [arr', tail]; simp [hcap]
+      · rw [List.length_append, List.length_singleton]
+        unfold RBDataSlices RBDataSlicesFrom at *
+        iframe HdataNew HsHead HsCount
 
 -- -------------------------------------------------------------------------
 -- Modular Spec 4: `rb_pop`
@@ -2273,25 +1593,11 @@ theorem rb_pop_spec (hprog : G.prog = ringBufProg)
         ringBufProg_fn_rb_pop.entry ks ringBufProg_fn_rb_pop.constParams)
       @ Stuckness.NotStuck; ⊤ {{ Φ }} := by
   have htag : G.prog.tagEnv = rbTagEnv := by rw [hprog]; rfl
-  have hszP : sizeof G.prog.tagEnv pRB = 8 := by rw [htag]; decide
-  have hszPU : sizeof G.prog.tagEnv pUInt = 8 := by rw [htag]; decide
-  have hszL : sizeof G.prog.tagEnv tSize = 8 := by rw [htag]; decide
-  have hszU : sizeof G.prog.tagEnv tUInt32 = 4 := by rw [htag]; decide
   have hcap : RB_CAPACITY = 8 := rfl
   have hbig : 8 < 2 ^ 64 := by decide
   have h0L : inRange tULong 0 = true := by decide
   have h1L : inRange tULong 1 = true := by decide
   have h8L : inRange tULong 8 = true := by decide
-  have hencP : C11.encodeObj G.prog.tagEnv pRB (.specified (.ptr p)) = some (C11.encodePtr p) :=
-    Examples.Common.encodeObj_ptr_ok G.prog.tagEnv tRB p
-  have hlenP : (C11.encodePtr p).length = 8 := C11.encodePtr_length p
-  have hrepP : C11.Represents G.prog.tagEnv pRB (C11.encodePtr p) (.specified (.ptr p)) :=
-    Examples.Common.represents_ptr_ok G.prog.tagEnv tRB p hszP
-  have hencPO : C11.encodeObj G.prog.tagEnv pUInt (.specified (.ptr pOut)) = some (C11.encodePtr pOut) :=
-    Examples.Common.encodeObj_ptr_ok G.prog.tagEnv tUInt32 pOut
-  have hlenPO : (C11.encodePtr pOut).length = 8 := C11.encodePtr_length pOut
-  have hrepPO : C11.Represents G.prog.tagEnv pUInt (C11.encodePtr pOut) (.specified (.ptr pOut)) :=
-    Examples.Common.represents_ptr_ok G.prog.tagEnv tUInt32 pOut hszPU
   iintro Hrb Hout Hcont
   unfold WritableRingBuf RingBufRep
   icases Hrb with ⟨%aid, %am, %Eeff, %root, %basePath, %baseOff, %arr, %head,
@@ -2300,450 +1606,159 @@ theorem rb_pop_spec (hprog : G.prog = ringBufProg)
   have hro := hov.2.2.2.2.2.2 rfl
   subst hroot hbp hbo hp
   have hsh := rb_shifts_ok aid am htag
-  have hnc := rb_notConst_field true am Eeff tRB [] 0 hov htag
+  have _hmsH := hsh.1
+  have _hmsC := hsh.2.1
+  have _hmsD := hsh.2.2.1
+  have _hvtaH := rb_vta_head true aid am Eeff tRB [] 0 htag hov
+  have _hvtaC := rb_vta_count true aid am Eeff tRB [] 0 htag hov
+  have _hokH := rb_storeOK_head true aid am Eeff htag hov
+  have _hokC := rb_storeOK_count true aid am Eeff htag hov
   have hhr : inRange tULong (Int.ofNat head) = true := inRange_ulong_of_lt head (by omega)
   have hcr : inRange tULong (Int.ofNat elems.length) = true := inRange_ulong_of_lt elems.length (by omega)
   -- Bind params `rb` (6) and `out` (7) as bundled `Var`s
-  iapply wp_bindParams_cons_var 2 6 pRB (.ofPtr (PtrVal.obj aid (.single tRB []) 0))
-    (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) [(7, pUInt, .ofPtr pOut)] []
-    ringBufProg_fn_rb_pop.entry ks ringBufProg_fn_rb_pop.constParams
-    (C11.encodePtr (PtrVal.obj aid (.single tRB []) 0)) rfl (by omega) hencP (by omega) hrepP
-  iintro !> %slP %⟨hdP, htP, _hroP⟩ HvarP
-  iapply wp_bindParams_cons_var 2 7 pUInt (.ofPtr pOut) (.specified (.ptr pOut)) [] [(6, slP.aid)]
-    ringBufProg_fn_rb_pop.entry ks ringBufProg_fn_rb_pop.constParams
-    (C11.encodePtr pOut) rfl (by omega) hencPO (by omega) hrepPO
-  iintro !> %slO %⟨hdO, htO, _hroO⟩ HvarO
-  iapply wp_bindParams_nil_any 2 [(7, slO.aid), (6, slP.aid)] ringBufProg_fn_rb_pop.entry ks
-    ringBufProg_fn_rb_pop.constParams
-  iintro !>
-  let a0 : Activation := ⟨some 2, [], [(7, slO.aid), (6, slP.aid)]⟩
-  have hfn0 : a0.fn.bind (C11.lookupFunById G.prog) = some ringBufProg_fn_rb_pop := by rw [hprog]; rfl
-  have hentry : ringBufProg_fn_rb_pop.entry = 6 := rfl
-  rw [hentry]
-  iapply wp_transfer_enter a0 6 5 ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[6]
-    { id := 5, decls := [] } ks hfn0 rfl rfl rfl rfl
-  iintro !>
-  iapply wp_enterScope_nil
-  iintro !>
-  let a1 : Activation := ⟨some 2, [⟨5, []⟩], [(7, slO.aid), (6, slP.aid)]⟩
-  let a2 : Activation := ⟨some 2, [⟨6, []⟩, ⟨5, []⟩], [(7, slO.aid), (6, slP.aid)]⟩
+  c11_enter_fn [HvarP, HvarO]
+  rename_i aid_6 aid_7
+  let a1 : Activation := ⟨some 2, [⟨5, []⟩], [(7, aid_7), (6, aid_6)]⟩
+  let a2 : Activation := ⟨some 2, [⟨6, []⟩, ⟨5, []⟩], [(7, aid_7), (6, aid_6)]⟩
   have hfn1 : a1.fn.bind (C11.lookupFunById G.prog) = some ringBufProg_fn_rb_pop := by rw [hprog]; rfl
-  have hloadP1 : ⊢ ROEval (GF := GF) ⊤ a1 (.load pRB (.localAddr 6))
-      (.ofPtr (.obj aid (.single tRB []) 0))
-      (Var slP (.specified (.ptr (.obj aid (.single tRB []) 0)))) := by
-    simpa only [hdP] using roEval_load_var_ptr a1 slP qNone tRB (.obj aid (.single tRB []) 0)
-      ringBufProg_fn_rb_pop htP hfn1 (by rw [hdP]; rfl) (by rw [hdP]; rfl)
-  have hloadP1Pt : ⊢ ROEval (GF := GF) ⊤ a1 (.load pRB (.localAddr 6))
-      (.ofPtr (.obj aid (.single tRB []) 0))
-      (PointsTo (slP.place G.prog.tagEnv).am (.declared pRB)
-        (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
-        (.specified (.ptr (.obj aid (.single tRB []) 0)))) := by
-    have h := roEval_load_local_pt_ptr (GF := GF) (E := ⊤) a1 slP qNone tRB (Qp.half 1)
-      (.obj aid (.single tRB []) 0) ringBufProg_fn_rb_pop htP hfn1 (by rw [hdP]; rfl) (by rw [hdP]; rfl)
-    simpa only [hdP, htP] using h
-  have hloadO1 : ⊢ ROEval (GF := GF) ⊤ a1 (.load pUInt (.localAddr 7))
-      (.ofPtr pOut)
-      (Var slO (.specified (.ptr pOut))) := by
-    simpa only [hdO] using roEval_load_var_ptr a1 slO qNone tUInt32 pOut
-      ringBufProg_fn_rb_pop htO hfn1 (by rw [hdO]; rfl) (by rw [hdO]; rfl)
   -- Block 6: branch (rb->count == (ulong) 0) 5 4
-  c11_cfg
-  iapply wp_expr_ro a1 _ (Frame.stmt a1 (.branch 5 4) :: ks)
   simp only [qNone_eq]
-  iapply wpΔ_binOp_ro a1 .eq tULong _ _ (.ofInt tULong (Int.ofNat elems.length)) (.ofInt tULong 0)
-    (.ofInt tInt (if Int.ofNat elems.length = 0 then 1 else 0))
-    iprop(Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-          Slice aid 32 1 am Eeff (encodeInt tULong (Int.ofNat head)) ∗
-          Slice aid 40 1 am Eeff (encodeInt tULong (Int.ofNat elems.length)))
-    iprop(emp)
-    (evalTermBinOp_eq_ulong (Int.ofNat elems.length) 0 hcr h0L)
-    $$ [HvarP HsHead HsCount] []
-  · iframe HvarP HsHead HsCount
-  · itrivial
-  · iintro ⟨Hp, Hh, Hc⟩
-    iapply wpΔ_load_rb_count_ro_sep a1 6 _ aid am Eeff 1
-      (Int.ofNat elems.length) 32 1 (encodeInt tULong (Int.ofNat head))
-      htag hov hcr (by rw [encodeInt_length]; decide) hloadP1 $$ Hp Hh Hc
-    iintro Hp' Hh' Hc'; isplitr; · ipureintro; rfl
-    · iframe Hp' Hh' Hc'
-  · iintro _
-    rw [show Val.ofInt tULong 0 = .ofInt tULong (C11.convInt tULong 0) from rfl]
-    c11_pures; isplitr; (ipureintro; rfl); itrivial
-  · iintro ⟨HvarP, HsHead, HsCount⟩ _
+  c11_eval
+  cases elems with
+  | nil =>
+    -- Empty branch: return 0
+    iapply wp_resume_branch_true a1 5 4 _ ks (fun _ => by simp [C11.valAsTruthy, Val.ofInt])
+    iintro !>
+    iapply wp_transfer_enter a1 5 6 ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[5]
+      { id := 6, decls := [] } ks hfn1 rfl rfl rfl rfl
+    iintro !>
+    iapply wp_enterScope_nil
+    iintro !>
+    c11_cfg
+    iapply wp_term_val
+    iintro !>
+    dsimp only [finish, a2]
+    c11_return
+    dsimp only [a1]
+    c11_return
     dsimp only [finish]
-    cases elems with
-    | nil =>
-      -- Empty branch: return 0
-      iapply wp_resume_branch_true a1 5 4 _ ks (fun _ => by simp [C11.valAsTruthy, Val.ofInt])
-      iintro !>
-      iapply wp_transfer_enter a1 5 6 ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[5]
-        { id := 6, decls := [] } ks hfn1 rfl rfl rfl rfl
-      iintro !>
-      iapply wp_enterScope_nil
-      iintro !>
-      c11_cfg
-      iapply wp_term_val
-      iintro !>
-      dsimp only [finish, a2]
-      c11_cfg
-      iapply wp_transfer_pop_empty ⟨some 2, [⟨5, []⟩], [(7, slO.aid), (6, slP.aid)]⟩ 5 [] (.ret (.ofInt tInt 0)) ks
-        ringBufProg_fn_rb_pop [] hfn0 rfl rfl (by simp [C11.Activation.scopePath, C11.commonPrefixLen])
-      iintro !>
-      iapply wp_transfer_ret_var a0 slO [(6, slP.aid)] (.ofInt tInt 0) ks
-        ringBufProg_fn_rb_pop _ hfn0 rfl (by simp [a0, hdO]) $$ HvarO
-      iintro !>
-      iapply wp_transfer_ret_var ⟨some 2, [], [(6, slP.aid)]⟩ slP [] (.ofInt tInt 0) ks
-        ringBufProg_fn_rb_pop _ hfn0 rfl (by simp [hdP]) $$ HvarP
-      iintro !>
-      c11_cfg
-      dsimp only [finish]
-      iapply Hcont $$ [Hdata HsHead HsCount] Hout
-      iexists aid, am, Eeff, tRB, [], 0, arr, head
-      isplitr [Hdata HsHead HsCount]
-      · ipureintro; exact ⟨rfl, hov, hhead, hlen, harr, hfifo⟩
-      · iframe Hdata HsHead HsCount
-    | cons x rest =>
-      -- Non-empty branch: pop x into *out, advance head, decrement count, return 1
-      have hlen_pos : 0 < (x :: rest).length := by simp
-      have hcond : (if Int.ofNat (x :: rest).length = 0 then (1 : Int) else 0) = 0 := by
-        have hne0 : Int.ofNat (x :: rest).length ≠ 0 := by
-          intro h; have := Int.ofNat.inj h; simp at this
-        exact ite_eq_right hne0
-      rw [hcond]
-      iapply wp_resume_branch_false a1 5 4 _ ks (fun _ => by simp [C11.valAsTruthy, Val.ofInt])
-      iintro !>
-      have hax : arr head = x := by
-        have h0 := hfifo 0 hlen_pos
-        rw [hcap, show (head + 0) % 8 = head by omega] at h0
-        simpa using h0
-      have hx_range : inRange tUInt x = true := by rw [← hax]; exact harr head hhead
-      have hencX : C11.encodeObj G.prog.tagEnv tUInt32 (.specified (.int tUInt x)) = some (encodeInt tUInt x) :=
-        encodeObj_uint_ok G.prog.tagEnv x hx_range
-      have hlenX : (encodeInt tUInt x).length = 4 := encodeInt_length tUInt x
-      have hrepX : C11.Represents G.prog.tagEnv tUInt32 (encodeInt tUInt x) (.specified (.int tUInt x)) :=
-        represents_uint_ok G.prog.tagEnv x hx_range
-      -- Block 4: *out = rb->data[rb->head]
-      iapply wp_transfer_block a1 4 ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[4]
-        hfn1 rfl rfl
-      iintro !>
-      iapply wp_stmt_eval a1 4 _ _ ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[4]
-        hfn1 rfl rfl
-      iintro !>
-      simp only [tULong_eq, tUInt_eq, qNone_eq]
-      unfold WritableUInt
-      icases Hout with ⟨%aidOut, %amOut, %⟨hpOut_eq, horigOut, heffOut, hroOut, hszOut⟩, HwptOut⟩
-      subst hpOut_eq
-      icases RBDataSlices_acc aid am Eeff 0 1 arr head hhead $$ Hdata with ⟨HslotH, HdataRest⟩
-      have hvtaSlotH := rb_vta_data true aid am Eeff tRB [] 0 head hhead htag hov
-      ihave HptSlotH : PointsTo am Eeff (rbDataElemPtr aid tRB [] head) tUInt32 1
-          (.specified (.int tUInt x)) $$ [HslotH]
-      · iapply slice_uint_to_wpt aid am Eeff (head * 4) (rbDataElemPtr aid tRB [] head) 1 x hvtaSlotH hx_range
-        rw [← hax]
-        have heq_sl : Slice (GF := GF) aid (0 + head * 4) 1 am Eeff (encodeInt tUInt (arr head)) ⊢
-            Slice aid (head * 4) 1 am Eeff (encodeInt tUInt (arr head)) := by
-          rw [Nat.zero_add]
-        iapply heq_sl; iexact HslotH
-      iapply wp_store_ro_sep a1 amOut EOut (C11.initialDeclaredPtr aidOut tUInt32) tUInt32
-        lvOut (.specified (.int tUInt x)) (encodeInt tUInt x) _ _ (Frame.stmt a1 (.next 3) :: ks)
-        (Var slO (.specified (.ptr (C11.initialDeclaredPtr aidOut tUInt32))))
-        iprop(Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-              Slice aid 32 1 am Eeff (encodeInt tULong (Int.ofNat head)) ∗
-              Slice aid 40 1 am Eeff (encodeInt tULong (Int.ofNat (x :: rest).length)) ∗
-              PointsTo am Eeff (rbDataElemPtr aid tRB [] head) tUInt32 1 (.specified (.int tUInt x)))
-        (fun a' dom idx heq => by
+    iapply Hcont $$ [Hdata HsHead HsCount] Hout
+    iexists aid, am, Eeff, tRB, [], 0, arr, head
+    isplitr [Hdata HsHead HsCount]
+    · ipureintro; exact ⟨rfl, hov, hhead, hlen, harr, hfifo⟩
+    · iframe Hdata HsHead HsCount
+  | cons x rest =>
+    -- Non-empty branch: pop x into *out, advance head, decrement count, return 1
+    have hlen_pos : 0 < (x :: rest).length := by simp
+    have hcond : (if Int.ofNat (x :: rest).length = 0 then (1 : Int) else 0) = 0 := by
+      have hne0 : Int.ofNat (x :: rest).length ≠ 0 := by
+        intro h; have := Int.ofNat.inj h; simp at this
+      exact ite_eq_right hne0
+    rw [hcond]
+    iapply wp_resume_branch_false a1 5 4 _ ks (fun _ => by simp [C11.valAsTruthy, Val.ofInt])
+    iintro !>
+    have hax : arr head = x := by
+      have h0 := hfifo 0 hlen_pos
+      rw [hcap, show (head + 0) % 8 = head by omega] at h0
+      simpa using h0
+    have hx_range : inRange tUInt x = true := by rw [← hax]; exact harr head hhead
+    have hax_range : inRange tUInt (arr head) = true := harr head hhead
+    -- Block 4: *out = rb->data[rb->head]
+    iapply wp_transfer_block a1 4 ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[4] hfn1 rfl rfl
+    iintro !>
+    iapply wp_stmt_eval a1 4 _ _ ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[4] hfn1 rfl rfl
+    iintro !>
+    simp only [tULong_eq, tUInt_eq, qNone_eq]
+    unfold WritableUInt
+    icases Hout with ⟨%aidOut, %amOut, %⟨hpOut_eq, horigOut, heffOut, hroOut, hszOut⟩, HwptOut⟩
+    subst hpOut_eq
+    have _hokOut : StoreOK G.prog.tagEnv G.cfg.strictAliasing
+        ⟨C11.initialDeclaredPtr aidOut tUInt32, amOut, EOut⟩ tUInt32 :=
+      ⟨fun a' dom idx heq => by
           have ha : a' = aidOut := by simp [C11.initialDeclaredPtr] at heq; exact heq.1.symm
-          subst ha; exact rb_notConst_uint amOut htag horigOut a' dom idx heq)
-        hencX (by rw [hlenX, hszU]) hrepX (rb_effWrite_uint aidOut amOut EOut htag heffOut)
-        $$ HvarO [HvarP HsHead HsCount HptSlotH] HwptOut
-      · iframe HvarP HsHead HsCount HptSlotH
-      · iapply hloadO1
-      · iintro ⟨Hp, Hh, Hc, Hsl⟩
-        have hshP := var_share_half (GF := GF) slP (.specified (.ptr (.obj aid (.single tRB []) 0)))
-        simp only [htP] at hshP
-        icases hshP $$ Hp with ⟨Hp1, Hp2, HcloseP⟩
-        icases rb_slice_split_half aid 40 am Eeff (encodeInt tULong (Int.ofNat (x :: rest).length)) 1 $$ Hc with ⟨Hc1, Hc2⟩
-        iapply wpΔ_load_int_ro_sep a1 am Eeff (rbDataElemPtr aid tRB [] head) tUInt x 1
-          (.arrayShift (.arrayDecay (.memberShift (.load pRB (.localAddr 6)) "ring_buffer" "data"))
-            (.load tSize (.memberShift (.load pRB (.localAddr 6)) "ring_buffer" "head")))
-          iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
-                  (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-                Slice aid 40 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat (x :: rest).length)) ∗
-                (PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
-                   (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-                 Slice aid 40 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat (x :: rest).length)) ∗
-                 Slice aid 32 1 am Eeff (encodeInt tULong (Int.ofNat head))))
-          $$ [Hp1 Hc1 Hp2 Hc2 Hh] Hsl
-        · iframe Hp1 Hc1 Hp2 Hc2 Hh
-        · iintro ⟨Hp1, Hc1, Hp2, Hc2, Hh⟩
-          iapply wpΔ_rb_data_elem_addr a1 6 _ aid am Eeff
-            40 (Qp.half 1) (encodeInt tULong (Int.ofNat (x :: rest).length))
-            (.load tSize (.memberShift (.load pRB (.localAddr 6)) "ring_buffer" "head")) head
-            iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
-                    (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-                  Slice aid 40 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat (x :: rest).length)) ∗
-                  Slice aid 32 1 am Eeff (encodeInt tULong (Int.ofNat head)))
-            htag hhead (by rw [encodeInt_length]; decide) hloadP1Pt
-            (by
-              iintro ⟨Hp2, Hc2, Hh⟩
-              iapply wpΔ_load_rb_head_ro_sep a1 6 _ aid am Eeff 1
-                (Int.ofNat head) 40 (Qp.half 1) (encodeInt tULong (Int.ofNat (x :: rest).length))
-                htag hov hhr (by rw [encodeInt_length]; decide) hloadP1Pt $$ Hp2 Hc2 Hh
-              iintro Hp2' Hc2' Hh'; isplitr; · ipureintro; rfl
-              · iframe Hp2' Hc2' Hh')
-            $$ Hp1 Hc1 [Hp2 Hc2 Hh]
-          · iframe Hp2 Hc2 Hh
-          · iintro Hp1' Hc1' ⟨Hp2', Hc2', Hh'⟩
-            isplitr; · ipureintro; rfl
-            · iframe Hp1' Hc1' Hp2' Hc2' Hh'
-        · iintro ⟨Hp1, Hc1, Hp2, Hc2, Hh⟩ Hsl'
-          isplitr; · ipureintro; rfl
-          · ihave HvarPfull : Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) $$ [HcloseP Hp1 Hp2]
-            · iapply HcloseP $$ Hp1 Hp2
-            ihave HcFull : Slice aid 40 1 am Eeff (encodeInt tULong (Int.ofNat (x :: rest).length)) $$ [Hc1 Hc2]
-            · iapply rb_slice_merge_half; iframe Hc1 Hc2
-            iframe HvarPfull Hh HcFull Hsl'
-      · iintro HvarO ⟨HvarP, HsHead, HsCount, HptSlotH⟩ HwptOutNew
-        dsimp only [finish]
-        iapply wp_resume_stmt_next
-        iintro !>
-        iapply wp_transfer_block a1 3 ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[3] hfn1 rfl rfl
-        iintro !>
-        iapply wp_stmt_eval a1 3 _ _ ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[3] hfn1 rfl rfl
-        iintro !>
-        iapply rb_unpack_int_ro aid am Eeff (rbDataElemPtr aid tRB [] head) tUInt 1 (head * 4) x
-          (rb_loc_unique_data aid am Eeff head htag) $$ HptSlotH
-        iintro HsSlotH
-        ihave Hdata' : RBDataSlices aid am Eeff 0 1 arr $$ [HdataRest HsSlotH]
-        · have hfn_eq : (fun j => if j = head then arr head else arr j) = arr :=
-            funext fun j => by by_cases h : j = head <;> simp [h]
-          have : RBDataSlices (GF := GF) aid am Eeff 0 1 (fun j => if j = head then arr head else arr j) =
-              RBDataSlices aid am Eeff 0 1 arr := congrArg (RBDataSlices aid am Eeff 0 1) hfn_eq
-          rw [← this]
-          iapply HdataRest
-          rw [show 0 + head * 4 = head * 4 by omega, hax]; iexact HsSlotH
-        -- Block 3: rb->head = (rb->head + (ulong) 1) % (ulong) 8
-        let newHead : Nat := (head + 1) % 8
-        have hnh_lt : newHead < 8 := Nat.mod_lt _ (by omega)
-        have hnh_r : inRange tULong (Int.ofNat newHead) = true := inRange_ulong_of_lt newHead (by omega)
-        have hh1_r : inRange tULong (Int.ofNat (head + 1)) = true := inRange_ulong_of_lt (head + 1) (by omega)
-        have hadd_h : C11.evalTermBinOp .add tULong (.ofInt tULong (Int.ofNat head)) (.ofInt tULong 1) =
-            .ok (.ofInt tULong (Int.ofNat (head + 1))) := by
-          rw [evalTermBinOp_add_ulong _ _ hhr h1L]
-          have : Int.ofNat head + (1 : Int) = Int.ofNat (head + 1) := rfl
-          rw [this, wrapUnsigned_64_of_nat _ (by omega)]
-        have hrem_h : C11.evalTermBinOp .rem tULong (.ofInt tULong (Int.ofNat (head + 1))) (.ofInt tULong 8) =
-            .ok (.ofInt tULong (Int.ofNat newHead)) := by
-          rw [evalTermBinOp_rem_ulong _ _ hh1_r h8L (by decide), rb_tmod_8]
-        simp only [tULong_eq, tInt_eq, qNone_eq]
-        have hvtaH := rb_vta_head true aid am Eeff tRB [] 0 htag hov
-        ihave HwptH : WritablePointsTo am Eeff (rbHeadPtr aid tRB []) tSize 1
-            (.specified (.int tULong (Int.ofNat head))) $$ [HsHead]
-        · unfold WritablePointsTo; isplitr; · ipureintro; exact hro
-          · iapply slice_ulong_to_wpt aid am Eeff 32 (rbHeadPtr aid tRB []) 1 (Int.ofNat head) hvtaH hhr
-            iexact HsHead
-        have hshP := var_share_half (GF := GF) slP (.specified (.ptr (.obj aid (.single tRB []) 0)))
-        simp only [htP] at hshP
-        icases hshP $$ HvarP with ⟨Hp1, Hp2, HcloseP⟩
-        icases rb_slice_split_half aid 40 am Eeff (encodeInt tULong (Int.ofNat (x :: rest).length)) 1 $$ HsCount with ⟨Hc1, Hc2⟩
-        iapply wp_store_compat_read_self a1 am Eeff (rbHeadPtr aid tRB []) tSize
-          (.specified (.int tULong (Int.ofNat head))) (.specified (.int tULong (Int.ofNat newHead)))
-          (encodeInt tULong (Int.ofNat newHead)) _ _ (Frame.stmt a1 (.next 2) :: ks)
-          iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
-                  (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-                Slice aid 40 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat (x :: rest).length)))
-          iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
-                  (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-                Slice aid 40 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat (x :: rest).length)))
-          aid 32 (encodeInt tULong (Int.ofNat head)) hro
-          (rb_loc_unique_head aid am Eeff htag) (fun _ hr => rep_int_bytes hr)
-          (fun aid' dom idx heq => by
-            have ha : aid' = aid := by simp [rbHeadPtr] at heq; exact heq.1.symm
-            subst ha; exact hnc.1 aid' dom idx heq)
-          (encodeObj_ulong_ok G.prog.tagEnv _ hnh_r) (by rw [encodeInt_length]; exact hszL.symm)
-          (represents_ulong_ok G.prog.tagEnv _ hnh_r) (rb_effWrite_head true aid am Eeff tRB [] 0 htag hov)
-          $$ [Hp1 Hc1] [Hp2 Hc2] HwptH
-        · iframe Hp1 Hc1
-        · iframe Hp2 Hc2
-        · iintro ⟨Hp1, Hc1⟩ HptHh
-          iapply wpΔ_rb_field_addr a1 6 _ aid am Eeff
-            40 (Qp.half 1) (encodeInt tULong (Int.ofNat (x :: rest).length)) "head" (rbHeadPtr aid tRB [])
-            (by rw [encodeInt_length]; decide) (by simpa using hsh.1) hloadP1Pt $$ Hp1 Hc1
-          iintro Hp1' Hc1'; isplitr; · ipureintro; rfl
-          · iframe Hp1' Hc1' HptHh
-        · iintro ⟨Hp2, Hc2⟩ HptHh
-          iapply wpΔ_binOp_ro a1 .rem tULong _ _
-            (.ofInt tULong (Int.ofNat (head + 1))) (.ofInt tULong 8) (.ofInt tULong (Int.ofNat newHead))
-            iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
-                    (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-                  Slice aid 40 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat (x :: rest).length)) ∗
-                  PointsTo am Eeff (rbHeadPtr aid tRB []) tSize (Qp.half 1)
-                    (.specified (.int tULong (Int.ofNat head))))
-            iprop(emp) hrem_h $$ [Hp2 Hc2 HptHh] []
-          · iframe Hp2 Hc2 HptHh
-          · itrivial
-          · iintro ⟨Hp2, Hc2, HptHh⟩
-            iapply wpΔ_binOp_ro a1 .add tULong _ _
-              (.ofInt tULong (Int.ofNat head)) (.ofInt tULong 1) (.ofInt tULong (Int.ofNat (head + 1)))
-              iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
-                      (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-                    Slice aid 40 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat (x :: rest).length)) ∗
-                    PointsTo am Eeff (rbHeadPtr aid tRB []) tSize (Qp.half 1)
-                      (.specified (.int tULong (Int.ofNat head))))
-              iprop(emp) hadd_h $$ [Hp2 Hc2 HptHh] []
-            · iframe Hp2 Hc2 HptHh
-            · itrivial
-            · iintro ⟨Hp2, Hc2, HptHh⟩
-              iapply rb_unpack_int_ro aid am Eeff (rbHeadPtr aid tRB []) tULong (Qp.half 1) 32
-                (Int.ofNat head) (rb_loc_unique_head aid am Eeff htag) $$ HptHh
-              iintro HsHh
-              iapply wpΔ_load_rb_head_ro_sep a1 6 _ aid am Eeff (Qp.half 1)
-                (Int.ofNat head) 40 (Qp.half 1) (encodeInt tULong (Int.ofNat (x :: rest).length))
-                htag hov hhr (by rw [encodeInt_length]; decide) hloadP1Pt $$ Hp2 Hc2 HsHh
-              iintro Hp2' Hc2' HsHh'; isplitr; · ipureintro; rfl
-              · ihave HptHh' : PointsTo am Eeff (rbHeadPtr aid tRB []) tSize (Qp.half 1)
-                    (.specified (.int tULong (Int.ofNat head))) $$ [HsHh']
-                · iapply slice_ulong_to_wpt aid am Eeff 32 (rbHeadPtr aid tRB []) (Qp.half 1)
-                    (Int.ofNat head) hvtaH hhr; iexact HsHh'
-                iframe Hp2' Hc2' HptHh'
-            · iintro _
-              rw [show Val.ofInt tULong 1 = .ofInt tULong (C11.convInt tULong 1) from rfl]
-              c11_pures; isplitr; (ipureintro; rfl); itrivial
-            · iintro ⟨Hp2', Hc2', HptHh'⟩ _; isplitr; · ipureintro; rfl
-              · iframe Hp2' Hc2' HptHh'
-          · iintro _
-            rw [show Val.ofInt tULong 8 = .ofInt tULong (C11.convInt tULong 8) from rfl]
-            c11_pures; isplitr; (ipureintro; rfl); itrivial
-          · iintro ⟨Hp2', Hc2', HptHh'⟩ _; isplitr; · ipureintro; rfl
-            · iframe Hp2' Hc2' HptHh'
-        · iintro ⟨Hp1, Hc1⟩ ⟨Hp2, Hc2⟩ HwptHnew
-          dsimp only [finish]
-          iapply wp_resume_stmt_next
-          iintro !>
-          iapply rb_unpack_int aid am Eeff (rbHeadPtr aid tRB []) tULong 32 (Int.ofNat newHead)
-            (rb_loc_unique_head aid am Eeff htag) $$ HwptHnew
-          iintro HsHeadNew
-          ihave HsCountFull : Slice aid 40 1 am Eeff (encodeInt tULong (Int.ofNat (x :: rest).length)) $$ [Hc1 Hc2]
-          · iapply rb_slice_merge_half; iframe Hc1 Hc2
-          -- Block 2: rb->count = rb->count - (ulong) 1
-          have hrc_r : inRange tULong (Int.ofNat rest.length) = true := inRange_ulong_of_lt rest.length (by simp at hlen; omega)
-          have hsub_eval : C11.evalTermBinOp .sub tULong (.ofInt tULong (Int.ofNat (x :: rest).length)) (.ofInt tULong 1) =
-              .ok (.ofInt tULong (Int.ofNat rest.length)) := by
-            rw [evalTermBinOp_sub_ulong _ _ hcr h1L]
-            have : Int.ofNat (x :: rest).length - (1 : Int) = Int.ofNat rest.length := by
-              simp [List.length_cons]
-            rw [this, wrapUnsigned_64_of_nat _ (by simp at hlen; omega)]
-          iapply wp_transfer_block a1 2 ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[2] hfn1 rfl rfl
-          iintro !>
-          iapply wp_stmt_eval a1 2 _ _ ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[2] hfn1 rfl rfl
-          iintro !>
-          simp only [tULong_eq, qNone_eq]
-          have hvtaC := rb_vta_count true aid am Eeff tRB [] 0 htag hov
-          ihave HwptC : WritablePointsTo am Eeff (rbCountPtr aid tRB []) tSize 1
-              (.specified (.int tULong (Int.ofNat (x :: rest).length))) $$ [HsCountFull]
-          · unfold WritablePointsTo; isplitr; · ipureintro; exact hro
-            · iapply slice_ulong_to_wpt aid am Eeff 40 (rbCountPtr aid tRB []) 1
-                (Int.ofNat (x :: rest).length) hvtaC hcr; iexact HsCountFull
-          icases rb_slice_split_half aid 32 am Eeff (encodeInt tULong (Int.ofNat newHead)) 1 $$ HsHeadNew with ⟨Hh1, Hh2⟩
-          iapply wp_store_compat_read_self a1 am Eeff (rbCountPtr aid tRB []) tSize
-            (.specified (.int tULong (Int.ofNat (x :: rest).length))) (.specified (.int tULong (Int.ofNat rest.length)))
-            (encodeInt tULong (Int.ofNat rest.length)) _ _ (Frame.stmt a1 (.next 1) :: ks)
-            iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
-                    (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-                  Slice aid 32 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat newHead)))
-            iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
-                    (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-                  Slice aid 32 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat newHead)))
-            aid 40 (encodeInt tULong (Int.ofNat (x :: rest).length)) hro
-            (rb_loc_unique_count aid am Eeff htag) (fun _ hr => rep_int_bytes hr)
-            (fun aid' dom idx heq => by
-              have ha : aid' = aid := by simp [rbCountPtr] at heq; exact heq.1.symm
-              subst ha; exact hnc.2.1 aid' dom idx heq)
-            (encodeObj_ulong_ok G.prog.tagEnv _ hrc_r) (by rw [encodeInt_length]; exact hszL.symm)
-            (represents_ulong_ok G.prog.tagEnv _ hrc_r) (rb_effWrite_count true aid am Eeff tRB [] 0 htag hov)
-            $$ [Hp1 Hh1] [Hp2 Hh2] HwptC
-          · iframe Hp1 Hh1
-          · iframe Hp2 Hh2
-          · iintro ⟨Hp1, Hh1⟩ HptCh
-            iapply wpΔ_rb_field_addr a1 6 _ aid am Eeff
-              32 (Qp.half 1) (encodeInt tULong (Int.ofNat newHead)) "count" (rbCountPtr aid tRB [])
-              (by rw [encodeInt_length]; decide) (by simpa using hsh.2.1) hloadP1Pt $$ Hp1 Hh1
-            iintro Hp1' Hh1'; isplitr; · ipureintro; rfl
-            · iframe Hp1' Hh1' HptCh
-          · iintro ⟨Hp2, Hh2⟩ HptCh
-            iapply wpΔ_binOp_ro a1 .sub tULong _ _
-              (.ofInt tULong (Int.ofNat (x :: rest).length)) (.ofInt tULong 1) (.ofInt tULong (Int.ofNat rest.length))
-              iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
-                      (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-                    Slice aid 32 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat newHead)) ∗
-                    PointsTo am Eeff (rbCountPtr aid tRB []) tSize (Qp.half 1)
-                      (.specified (.int tULong (Int.ofNat (x :: rest).length))))
-              iprop(emp) hsub_eval $$ [Hp2 Hh2 HptCh] []
-            · iframe Hp2 Hh2 HptCh
-            · itrivial
-            · iintro ⟨Hp2, Hh2, HptCh⟩
-              iapply rb_unpack_int_ro aid am Eeff (rbCountPtr aid tRB []) tULong (Qp.half 1) 40
-                (Int.ofNat (x :: rest).length) (rb_loc_unique_count aid am Eeff htag) $$ HptCh
-              iintro HsCh
-              iapply wpΔ_load_rb_count_ro_sep a1 6 _ aid am Eeff (Qp.half 1)
-                (Int.ofNat (x :: rest).length) 32 (Qp.half 1) (encodeInt tULong (Int.ofNat newHead))
-                htag hov hcr (by rw [encodeInt_length]; decide) hloadP1Pt $$ Hp2 Hh2 HsCh
-              iintro Hp2' Hh2' HsCh'; isplitr; · ipureintro; rfl
-              · ihave HptCh' : PointsTo am Eeff (rbCountPtr aid tRB []) tSize (Qp.half 1)
-                    (.specified (.int tULong (Int.ofNat (x :: rest).length))) $$ [HsCh']
-                · iapply slice_ulong_to_wpt aid am Eeff 40 (rbCountPtr aid tRB []) (Qp.half 1)
-                    (Int.ofNat (x :: rest).length) hvtaC hcr; iexact HsCh'
-                iframe Hp2' Hh2' HptCh'
-            · iintro _; iapply wpΔ_val_ro; isplitr; (ipureintro; rfl); itrivial
-            · iintro ⟨Hp2', Hh2', HptCh'⟩ _; isplitr; · ipureintro; rfl
-              · iframe Hp2' Hh2' HptCh'
-          · iintro ⟨Hp1, Hh1⟩ ⟨Hp2, Hh2⟩ HwptCnew
-            dsimp only [finish]
-            iapply wp_resume_stmt_next
-            iintro !>
-            iapply wp_transfer_block a1 1 ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[1] hfn1 rfl rfl
-            iintro !>
-            iapply wp_stmt_ret_some a1 1 _ ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[1] hfn1 rfl rfl
-            iintro !>
-            ihave HsHeadNew' : Slice aid 32 1 am Eeff (encodeInt tULong (Int.ofNat newHead)) $$ [Hh1 Hh2]
-            · iapply rb_slice_merge_half; iframe Hh1 Hh2
-            iapply rb_unpack_int aid am Eeff (rbCountPtr aid tRB []) tULong 40
-              (Int.ofNat rest.length) (rb_loc_unique_count aid am Eeff htag) $$ HwptCnew
-            iintro HsCountNew
-            ihave HvarPfull : Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) $$ [HcloseP Hp1 Hp2]
-            · iapply HcloseP $$ Hp1 Hp2
-            -- Block 1: return 1
-            iapply wp_term_val
-            iintro !>
-            dsimp only [finish]
-            iapply wp_resume_stmt_ret
-            iintro !>
-            rw [show Val.loaded (.specified (.int { signedness := .signed, rank := .int } 1)) = Val.ofInt tInt 1 from rfl]
-            iapply wp_transfer_pop_empty a1 5 [] (.ret (.ofInt tInt 1)) ks
-              ringBufProg_fn_rb_pop [] hfn1 rfl rfl (by simp [a1, C11.Activation.scopePath, C11.commonPrefixLen])
-            iintro !>
-            iapply wp_transfer_ret_var a0 slO [(6, slP.aid)] (.ofInt tInt 1) ks
-              ringBufProg_fn_rb_pop _ hfn0 rfl (by simp [a0, hdO]) $$ HvarO
-            iintro !>
-            iapply wp_transfer_ret_var ⟨some 2, [], [(6, slP.aid)]⟩ slP [] (.ofInt tInt 1) ks
-              ringBufProg_fn_rb_pop _ hfn0 rfl (by simp [hdP]) $$ HvarPfull
-            iintro !>
-            c11_cfg
-            dsimp only [finish]
-            iapply Hcont $$ [Hdata' HsHeadNew' HsCountNew] [HwptOutNew]
-            · iexists aid, am, Eeff, tRB, [], 0, arr, newHead
-              isplitr [Hdata' HsHeadNew' HsCountNew]
-              · ipureintro
-                refine ⟨rfl, hov, hnh_lt, by simp [List.length_cons] at hlen; omega, harr, ?_⟩
-                intro k hk
-                have hk' : k + 1 < (x :: rest).length := by simp [List.length_cons]; omega
-                have hmod : (newHead + k) % 8 = (head + (k + 1)) % 8 := by
-                  dsimp only [newHead]; omega
-                rw [hcap] at hfifo ⊢
-                rw [hmod, hfifo (k + 1) hk']; rfl
-              · iframe Hdata' HsHeadNew' HsCountNew
-            · iexists aidOut, amOut
-              isplitr [HwptOutNew]; · ipureintro; exact ⟨rfl, horigOut, heffOut, hroOut, hszOut⟩
-              · iexact HwptOutNew
+          subst ha; exact rb_notConst_uint amOut htag horigOut a' dom idx heq,
+       rb_effWrite_uint aidOut amOut EOut htag heffOut⟩
+    have _hvtaSlotH := rb_vta_data true aid am Eeff tRB [] 0 head hhead htag hov
+    have _hdec := hsh.2.2.2.1
+    have _hshH := hsh.2.2.2.2 head hhead
+    unfold RBDataSlices RBDataSlicesFrom at *
+    c11_store HwptOut
+    rw [hax] at *
+    iapply wp_resume_stmt_next
+    iintro !>
+    -- Block 3: rb->head = (rb->head + (ulong) 1) % (ulong) 8
+    iapply wp_transfer_block a1 3 ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[3] hfn1 rfl rfl
+    iintro !>
+    iapply wp_stmt_eval a1 3 _ _ ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[3] hfn1 rfl rfl
+    iintro !>
+    let newHead : Nat := (head + 1) % 8
+    have hnh_lt : newHead < 8 := Nat.mod_lt _ (by omega)
+    have hh1_r : inRange tULong (Int.ofNat (head + 1)) = true := inRange_ulong_of_lt (head + 1) (by omega)
+    have hadd_h : C11.evalTermBinOp .add tULong (.ofInt tULong (Int.ofNat head)) (.ofInt tULong 1) =
+        .ok (.ofInt tULong (Int.ofNat (head + 1))) := by
+      rw [evalTermBinOp_add_ulong _ _ hhr h1L]
+      have : Int.ofNat head + (1 : Int) = Int.ofNat (head + 1) := rfl
+      rw [this, wrapUnsigned_64_of_nat _ (by omega)]
+    have hrem_h : C11.evalTermBinOp .rem tULong (.ofInt tULong (Int.ofNat (head + 1))) (.ofInt tULong 8) =
+        .ok (.ofInt tULong (Int.ofNat newHead)) := by
+      rw [evalTermBinOp_rem_ulong _ _ hh1_r h8L (by decide), rb_tmod_8]
+    simp only [tULong_eq, tInt_eq, qNone_eq]
+    have _hnh_r : inRange tULong (Int.ofNat newHead) = true := inRange_ulong_of_lt newHead (by omega)
+    c11_store HsHead
+    iapply wp_resume_stmt_next
+    iintro !>
+    -- Block 2: rb->count = rb->count - (ulong) 1
+    iapply wp_transfer_block a1 2 ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[2] hfn1 rfl rfl
+    iintro !>
+    iapply wp_stmt_eval a1 2 _ _ ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[2] hfn1 rfl rfl
+    iintro !>
+    have hsub_eval : C11.evalTermBinOp .sub tULong (.ofInt tULong (Int.ofNat (x :: rest).length)) (.ofInt tULong 1) =
+        .ok (.ofInt tULong (Int.ofNat rest.length)) := by
+      rw [evalTermBinOp_sub_ulong _ _ hcr h1L]
+      have : Int.ofNat (x :: rest).length - (1 : Int) = Int.ofNat rest.length := by
+        simp [List.length_cons]
+      rw [this, wrapUnsigned_64_of_nat _ (by simp at hlen; omega)]
+    simp only [tULong_eq, qNone_eq]
+    have _hrest_r : inRange tULong (Int.ofNat rest.length) = true :=
+      inRange_ulong_of_lt rest.length (by simp [List.length_cons] at hlen; omega)
+    have _hsub_eq : Int.ofNat (x :: rest).length - (1 : Int) = Int.ofNat rest.length := by
+      simp [List.length_cons]
+    have _hsub_r : inRange tULong (Int.ofNat (x :: rest).length - 1) = true := by
+      rw [_hsub_eq]; exact _hrest_r
+    c11_store HsCount
+    rw [_hsub_eq] at *
+    have _hrem_eq : (Int.ofNat head + (1 : Int)) % 8 = Int.ofNat newHead := by
+      dsimp only [newHead]
+      change ((head : Int) + 1) % (8 : Nat) = (((head + 1) % 8 : Nat) : Int)
+      omega
+    rw [_hrem_eq] at *
+    iapply wp_resume_stmt_next
+    iintro !>
+    -- Block 1: return 1
+    iapply wp_transfer_block a1 1 ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[1] hfn1 rfl rfl
+    iintro !>
+    iapply wp_stmt_ret_some a1 1 _ ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[1] hfn1 rfl rfl
+    iintro !>
+    iapply wp_term_val
+    iintro !>
+    dsimp only [finish, a1]
+    c11_return
+    dsimp only [finish]
+    iapply Hcont $$ [Hdata HsHead HsCount] [HwptOut]
+    · iexists aid, am, Eeff, tRB, [], 0, arr, newHead
+      isplitr [Hdata HsHead HsCount]
+      · ipureintro
+        refine ⟨rfl, hov, hnh_lt, by simp [List.length_cons] at hlen; omega, harr, ?_⟩
+        intro k hk
+        have hk' : k + 1 < (x :: rest).length := by simp [List.length_cons]; omega
+        have hmod : (newHead + k) % 8 = (head + (k + 1)) % 8 := by
+          dsimp only [newHead]; omega
+        rw [hcap] at hfifo ⊢
+        rw [hmod, hfifo (k + 1) hk']; rfl
+      · iframe Hdata HsHead HsCount
+    · iexists aidOut, amOut
+      isplitr [HwptOut]; · ipureintro; exact ⟨rfl, horigOut, heffOut, hroOut, hszOut⟩
+      · iexact HwptOut
 
 -- =========================================================================
 -- Section 5: End-to-End `main()` Verification & Closed Adequacy
@@ -3716,325 +2731,6 @@ int rb_push_buggy(ring_buffer *rb, uint32_t value) {
 }
 "
 
-private theorem readBytesFromHeap_writeBytesToHeap_disjoint
-    {h : C11.ByteHeapF (Option MemByte)} {aid1 aid2 : AllocId} {off1 off2 n : Nat}
-    {bs : List MemByte}
-    (hdisj : aid1 ≠ aid2 ∨ off1 + n ≤ off2 ∨ off2 + bs.length ≤ off1) :
-    C11.readBytesFromHeap (C11.writeBytesToHeap h aid2 off2 bs) aid1 off1 n =
-      C11.readBytesFromHeap h aid1 off1 n := by
-  induction n generalizing off1 with
-  | zero => rfl
-  | succ n ih =>
-    have hcell : (C11.writeBytesToHeap h aid2 off2 bs).get? ⟨aid1, off1⟩ = h.get? ⟨aid1, off1⟩ := by
-      rw [C11.get?_writeBytesToHeap]
-      have hneg : ¬ (aid1 = aid2 ∧ off2 ≤ off1 ∧ off1 < off2 + bs.length) := by
-        rintro ⟨rfl, h1, h2⟩
-        rcases hdisj with hne | hle | hge
-        · exact hne rfl
-        · omega
-        · omega
-      exact ite_eq_right hneg
-    have hdisj' : aid1 ≠ aid2 ∨ (off1 + 1) + n ≤ off2 ∨ off2 + bs.length ≤ off1 + 1 := by
-      rcases hdisj with hne | hle | hge
-      · exact Or.inl hne
-      · exact Or.inr (Or.inl (by omega))
-      · exact Or.inr (Or.inr (by omega))
-    simp only [C11.readBytesFromHeap, hcell, ih hdisj']
-
-private theorem nsteps_of_stepList {e e' : ExecExpr} {σ σ' : State}
-    (h : (e', σ') ∈ C11.stepList e σ) :
-    Language.NSteps 1 ([e], σ) ([] : List Unit) ([e'], σ') := by
-  simpa using Language.NSteps.cons (prim_of_mem h) (Language.NSteps.refl ([e'], σ'))
-
-private theorem nsteps_cons_step {n : Nat} {e e' ef : ExecExpr} {σ σ' σf : State}
-    (h : (e', σ') ∈ C11.stepList e σ)
-    (hrest : Language.NSteps n ([e'], σ') ([] : List Unit) ([ef], σf)) :
-    Language.NSteps (n + 1) ([e], σ) ([] : List Unit) ([ef], σf) := by
-  simpa using Language.NSteps.cons (prim_of_mem h) hrest
-
-private theorem nsteps_append_gen {m n : Nat} {ρ0 ρ1 ρ2 : List ExecExpr × State}
-    {obs1 obs2 : List Unit}
-    (h1 : Language.NSteps m ρ0 obs1 ρ1)
-    (h2 : Language.NSteps n ρ1 obs2 ρ2) :
-    Language.NSteps (m + n) ρ0 (obs1 ++ obs2) ρ2 := by
-  induction h1 with
-  | refl _ => simpa using h2
-  | cons hs _ ih =>
-    simpa [Nat.succ_add, List.append_assoc] using Language.NSteps.cons hs (ih h2)
-
-private theorem nsteps_append {m n : Nat} {ρ0 ρ1 ρ2 : List ExecExpr × State}
-    (h1 : Language.NSteps m ρ0 ([] : List Unit) ρ1)
-    (h2 : Language.NSteps n ρ1 ([] : List Unit) ρ2) :
-    Language.NSteps (m + n) ρ0 ([] : List Unit) ρ2 :=
-  nsteps_append_gen h1 h2
-
-private theorem nsteps_ex_refl {e : ExecExpr} {σ : State} :
-    ∃ n, Language.NSteps n ([e], σ) ([] : List Unit) ([e], σ) :=
-  ⟨0, Language.NSteps.refl _⟩
-
-private theorem nsteps_ex_cons {e e' ef : ExecExpr} {σ σ' σf : State}
-    (h : (e', σ') ∈ C11.stepList e σ)
-    (hrest : ∃ n, Language.NSteps n ([e'], σ') ([] : List Unit) ([ef], σf)) :
-    ∃ n, Language.NSteps n ([e], σ) ([] : List Unit) ([ef], σf) :=
-  let ⟨n, hn⟩ := hrest
-  ⟨n + 1, nsteps_cons_step h hn⟩
-
-private theorem nsteps_ex_trans {ρ0 ρ1 ρ2 : List ExecExpr × State}
-    (h1 : ∃ n1, Language.NSteps n1 ρ0 ([] : List Unit) ρ1)
-    (h2 : ∃ n2, Language.NSteps n2 ρ1 ([] : List Unit) ρ2) :
-    ∃ n, Language.NSteps n ρ0 ([] : List Unit) ρ2 :=
-  let ⟨n1, hn1⟩ := h1
-  let ⟨n2, hn2⟩ := h2
-  ⟨n1 + n2, nsteps_append hn1 hn2⟩
-
-/-- Lift a single tagged step on the left arm of an `unseq` node whose right arm is
-    a read-only/empty footprint (`writes = []`). -/
-private theorem rb_stepsTagged_unseq_l {l l' r : ExecExpr} {hl hr pl pr : C11.Footprint}
-    {ks : List Frame} {st? : Option (Activation × CType)} {σ σ' : State} {d : C11.Effect}
-    (hmem : (d, l', σ') ∈ C11.stepsTagged l σ)
-    (hra : C11.hasActiveCall r = false)
-    (hlw : d.exposed.writes = []) (hplw : hl.writes = []) (hrw : hr.writes = [])
-    (hnf : ∀ reason, l' ≠ .fault reason) :
-    (d, ExecExpr.unseq l' r
-      (hl.union (if C11.hasActiveCall l || C11.hasActiveCall l' then C11.Footprint.empty else d.exposed))
-      hr ks (if d.seqTop then C11.Footprint.empty else pl.union d.pending) pr st?, σ') ∈
-      C11.stepsTagged (ExecExpr.unseq l r hl hr ks pl pr st?) σ := by
-  have hnc : C11.Footprint.conflicts
-      (hl.union (if C11.hasActiveCall l || C11.hasActiveCall l' then C11.Footprint.empty else d.exposed)) hr = false := by
-    have h1 : (hl.union (if C11.hasActiveCall l || C11.hasActiveCall l' then C11.Footprint.empty else d.exposed)).writes = [] := by
-      cases C11.hasActiveCall l || C11.hasActiveCall l' <;> simp [C11.Footprint.union, hplw, hlw, C11.Footprint.empty]
-    unfold C11.Footprint.conflicts
-    rw [h1, hrw]; rfl
-  have hnotboth : ¬ ((∃ v1, l = .val v1) ∧ (∃ v2, r = .val v2)) := by
-    rintro ⟨⟨_, rfl⟩, _⟩; simp [C11.stepsTagged] at hmem
-  have hdef : C11.stepsTagged (ExecExpr.unseq l r hl hr ks pl pr st?) σ =
-      (if C11.hasActiveCall r then [] else
-        (C11.stepsTagged l σ).map fun (d', l'', σ'') =>
-          match l'' with
-          | .fault reason => (d', .fault reason, σ'')
-          | _ =>
-            let exp := if C11.hasActiveCall l || C11.hasActiveCall l'' then C11.Footprint.empty else d'.exposed
-            let hl' := hl.union exp
-            let pl' := if d'.seqTop then C11.Footprint.empty else pl.union d'.pending
-            if C11.Footprint.conflicts hl' hr then (d', .fault .unsequenced, σ'')
-            else (d', .unseq l'' r hl' hr ks pl' pr st?, σ'')) ++
-      (if C11.hasActiveCall l then [] else
-        (C11.stepsTagged r σ).map fun (d', r'', σ'') =>
-          match r'' with
-          | .fault reason => (d', .fault reason, σ'')
-          | _ =>
-            let exp := if C11.hasActiveCall r || C11.hasActiveCall r'' then C11.Footprint.empty else d'.exposed
-            let hr' := hr.union exp
-            let pr' := if d'.seqTop then C11.Footprint.empty else pr.union d'.pending
-            if C11.Footprint.conflicts hl hr' then (d', .fault .unsequenced, σ'')
-            else (d', .unseq l r'' hl hr' ks pl pr' st?, σ'')) := by
-    cases l <;> cases r <;> try rfl
-    exact absurd ⟨⟨_, rfl⟩, ⟨_, rfl⟩⟩ hnotboth
-  rw [hdef, hra, ite_eq_right Bool.false_ne_true]
-  apply List.mem_append_left
-  refine List.mem_map.mpr ⟨(d, l', σ'), hmem, ?_⟩
-  cases l' with
-  | fault reason => exact (hnf reason rfl).elim
-  | _ => dsimp only; rw [hnc]; rfl
-
-/-- Lift a single tagged step on the right arm of an `unseq` node whose left arm is
-    a read-only/empty footprint (`writes = []`). -/
-private theorem rb_stepsTagged_unseq_r {l r r' : ExecExpr} {hl hr pl pr : C11.Footprint}
-    {ks : List Frame} {st? : Option (Activation × CType)} {σ σ' : State} {d : C11.Effect}
-    (hmem : (d, r', σ') ∈ C11.stepsTagged r σ)
-    (hla : C11.hasActiveCall l = false)
-    (hrw : d.exposed.writes = []) (hlw : hl.writes = []) (hhrw : hr.writes = [])
-    (hnf : ∀ reason, r' ≠ .fault reason) :
-    (d, ExecExpr.unseq l r' hl
-      (hr.union (if C11.hasActiveCall r || C11.hasActiveCall r' then C11.Footprint.empty else d.exposed))
-      ks pl (if d.seqTop then C11.Footprint.empty else pr.union d.pending) st?, σ') ∈
-      C11.stepsTagged (ExecExpr.unseq l r hl hr ks pl pr st?) σ := by
-  have hnc : C11.Footprint.conflicts hl
-      (hr.union (if C11.hasActiveCall r || C11.hasActiveCall r' then C11.Footprint.empty else d.exposed)) = false := by
-    have h1 : (hr.union (if C11.hasActiveCall r || C11.hasActiveCall r' then C11.Footprint.empty else d.exposed)).writes = [] := by
-      cases C11.hasActiveCall r || C11.hasActiveCall r' <;> simp [C11.Footprint.union, hhrw, hrw, C11.Footprint.empty]
-    unfold C11.Footprint.conflicts
-    rw [h1, hlw]; rfl
-  have hnotboth : ¬ ((∃ v1, l = .val v1) ∧ (∃ v2, r = .val v2)) := by
-    rintro ⟨_, ⟨_, rfl⟩⟩; simp [C11.stepsTagged] at hmem
-  have hdef : C11.stepsTagged (ExecExpr.unseq l r hl hr ks pl pr st?) σ =
-      (if C11.hasActiveCall r then [] else
-        (C11.stepsTagged l σ).map fun (d', l'', σ'') =>
-          match l'' with
-          | .fault reason => (d', .fault reason, σ'')
-          | _ =>
-            let exp := if C11.hasActiveCall l || C11.hasActiveCall l'' then C11.Footprint.empty else d'.exposed
-            let hl' := hl.union exp
-            let pl' := if d'.seqTop then C11.Footprint.empty else pl.union d'.pending
-            if C11.Footprint.conflicts hl' hr then (d', .fault .unsequenced, σ'')
-            else (d', .unseq l'' r hl' hr ks pl' pr st?, σ'')) ++
-      (if C11.hasActiveCall l then [] else
-        (C11.stepsTagged r σ).map fun (d', r'', σ'') =>
-          match r'' with
-          | .fault reason => (d', .fault reason, σ'')
-          | _ =>
-            let exp := if C11.hasActiveCall r || C11.hasActiveCall r'' then C11.Footprint.empty else d'.exposed
-            let hr' := hr.union exp
-            let pr' := if d'.seqTop then C11.Footprint.empty else pr.union d'.pending
-            if C11.Footprint.conflicts hl hr' then (d', .fault .unsequenced, σ'')
-            else (d', .unseq l r'' hl hr' ks pl pr' st?, σ'')) := by
-    cases l <;> cases r <;> try rfl
-    exact absurd ⟨⟨_, rfl⟩, ⟨_, rfl⟩⟩ hnotboth
-  rw [hdef, hla, ite_eq_right Bool.false_ne_true]
-  apply List.mem_append_right
-  refine List.mem_map.mpr ⟨(d, r', σ'), hmem, ?_⟩
-  cases r' with
-  | fault reason => exact (hnf reason rfl).elim
-  | _ => dsimp only; rw [hnc]; rfl
-
-private theorem rb_step_unseq_l {l l' r : ExecExpr} {hl hr pl pr : C11.Footprint}
-    {ks : List Frame} {st? : Option (Activation × CType)} {σ σ' : State} {d : C11.Effect}
-    (hmem : (d, l', σ') ∈ C11.stepsTagged l σ)
-    (hra : C11.hasActiveCall r = false)
-    (hlw : d.exposed.writes = []) (hplw : hl.writes = []) (hrw : hr.writes = [])
-    (hnf : ∀ reason, l' ≠ .fault reason) :
-    (ExecExpr.unseq l' r
-      (hl.union (if C11.hasActiveCall l || C11.hasActiveCall l' then C11.Footprint.empty else d.exposed))
-      hr ks (if d.seqTop then C11.Footprint.empty else pl.union d.pending) pr st?, σ') ∈
-      C11.stepList (ExecExpr.unseq l r hl hr ks pl pr st?) σ :=
-  List.mem_map_of_mem (f := Prod.snd) (rb_stepsTagged_unseq_l hmem hra hlw hplw hrw hnf)
-
-private theorem rb_step_unseq_r {l r r' : ExecExpr} {hl hr pl pr : C11.Footprint}
-    {ks : List Frame} {st? : Option (Activation × CType)} {σ σ' : State} {d : C11.Effect}
-    (hmem : (d, r', σ') ∈ C11.stepsTagged r σ)
-    (hla : C11.hasActiveCall l = false)
-    (hrw : d.exposed.writes = []) (hlw : hl.writes = []) (hhrw : hr.writes = [])
-    (hnf : ∀ reason, r' ≠ .fault reason) :
-    (ExecExpr.unseq l r' hl
-      (hr.union (if C11.hasActiveCall r || C11.hasActiveCall r' then C11.Footprint.empty else d.exposed))
-      ks pl (if d.seqTop then C11.Footprint.empty else pr.union d.pending) st?, σ') ∈
-      C11.stepList (ExecExpr.unseq l r hl hr ks pl pr st?) σ :=
-  List.mem_map_of_mem (f := Prod.snd) (rb_stepsTagged_unseq_r hmem hla hrw hlw hhrw hnf)
-
-private theorem rb_step_det_unseq_l_pure {l l' r : ExecExpr} {hl hr pl pr : C11.Footprint}
-    {ks : List Frame} {st? : Option (Activation × CType)} {σ : State}
-    (hdet : (C11.Effect.empty, l', σ) ∈ C11.stepsTagged l σ)
-    (hra : C11.hasActiveCall r = false)
-    (hplw : hl.writes = []) (hrw : hr.writes = [])
-    (hnf : ∀ reason, l' ≠ .fault reason) :
-    Language.NSteps 1 ([ExecExpr.unseq l r hl hr ks pl pr st?], σ) ([] : List Unit)
-      ([ExecExpr.unseq l' r hl hr ks pl pr st?], σ) := by
-  have hm := rb_step_unseq_l (d := .empty) (hl := hl) (hr := hr) (pl := pl) (pr := pr)
-    (ks := ks) (st? := st?) hdet hra rfl hplw hrw hnf
-  have h1 : hl.union (if C11.hasActiveCall l || C11.hasActiveCall l' then C11.Footprint.empty else C11.Effect.empty.exposed) = hl := by
-    cases C11.hasActiveCall l || C11.hasActiveCall l' <;> simp [C11.Effect.empty, C11.Footprint.union, C11.Footprint.empty]
-  have h2 : (if C11.Effect.empty.seqTop then C11.Footprint.empty else pl.union C11.Effect.empty.pending) = pl := by
-    simp [C11.Effect.empty, C11.Footprint.union]
-  rw [h1, h2] at hm
-  exact nsteps_of_stepList hm
-
-private theorem rb_step_det_unseq_r_pure {l r r' : ExecExpr} {hl hr pl pr : C11.Footprint}
-    {ks : List Frame} {st? : Option (Activation × CType)} {σ : State}
-    (hdet : (C11.Effect.empty, r', σ) ∈ C11.stepsTagged r σ)
-    (hla : C11.hasActiveCall l = false)
-    (hlw : hl.writes = []) (hhrw : hr.writes = [])
-    (hnf : ∀ reason, r' ≠ .fault reason) :
-    Language.NSteps 1 ([ExecExpr.unseq l r hl hr ks pl pr st?], σ) ([] : List Unit)
-      ([ExecExpr.unseq l r' hl hr ks pl pr st?], σ) := by
-  have hm := rb_step_unseq_r (d := .empty) (hl := hl) (hr := hr) (pl := pl) (pr := pr)
-    (ks := ks) (st? := st?) hdet hla rfl hlw hhrw hnf
-  have h1 : hr.union (if C11.hasActiveCall r || C11.hasActiveCall r' then C11.Footprint.empty else C11.Effect.empty.exposed) = hr := by
-    cases C11.hasActiveCall r || C11.hasActiveCall r' <;> simp [C11.Effect.empty, C11.Footprint.union, C11.Footprint.empty]
-  have h2 : (if C11.Effect.empty.seqTop then C11.Footprint.empty else pr.union C11.Effect.empty.pending) = pr := by
-    simp [C11.Effect.empty, C11.Footprint.union]
-  rw [h1, h2] at hm
-  exact nsteps_of_stepList hm
-
-private theorem rb_step_det_unseq_l_ro {l l' r : ExecExpr} {hl hr pl pr : C11.Footprint}
-    {ks : List Frame} {st? : Option (Activation × CType)} {σ : State} {d : C11.Effect}
-    (hmem : (d, l', σ) ∈ C11.stepsTagged l σ)
-    (hra : C11.hasActiveCall r = false)
-    (hdw : d.exposed.writes = []) (hdpw : d.pending.writes = [])
-    (hplw : hl.writes = []) (hrw : hr.writes = []) (hpw : pl.writes = [])
-    (hnf : ∀ reason, l' ≠ .fault reason) :
-    ∃ hl' pl', hl'.writes = [] ∧ pl'.writes = [] ∧
-      Language.NSteps 1 ([ExecExpr.unseq l r hl hr ks pl pr st?], σ) ([] : List Unit)
-        ([ExecExpr.unseq l' r hl' hr ks pl' pr st?], σ) := by
-  refine ⟨hl.union (if C11.hasActiveCall l || C11.hasActiveCall l' then C11.Footprint.empty else d.exposed),
-          if d.seqTop then C11.Footprint.empty else pl.union d.pending, ?_, ?_,
-          nsteps_of_stepList (rb_step_unseq_l hmem hra hdw hplw hrw hnf)⟩
-  · cases C11.hasActiveCall l || C11.hasActiveCall l' <;> simp [C11.Footprint.union, hplw, hdw, C11.Footprint.empty]
-  · cases d.seqTop <;> simp [C11.Footprint.union, hpw, hdpw, C11.Footprint.empty]
-
-private theorem rb_step_det_unseq_r_ro {l r r' : ExecExpr} {hl hr pl pr : C11.Footprint}
-    {ks : List Frame} {st? : Option (Activation × CType)} {σ : State} {d : C11.Effect}
-    (hmem : (d, r', σ) ∈ C11.stepsTagged r σ)
-    (hla : C11.hasActiveCall l = false)
-    (hdw : d.exposed.writes = []) (hdpw : d.pending.writes = [])
-    (hlw : hl.writes = []) (hhrw : hr.writes = []) (hpw : pr.writes = [])
-    (hnf : ∀ reason, r' ≠ .fault reason) :
-    ∃ hr' pr', hr'.writes = [] ∧ pr'.writes = [] ∧
-      Language.NSteps 1 ([ExecExpr.unseq l r hl hr ks pl pr st?], σ) ([] : List Unit)
-        ([ExecExpr.unseq l r' hl hr' ks pl pr' st?], σ) := by
-  refine ⟨hr.union (if C11.hasActiveCall r || C11.hasActiveCall r' then C11.Footprint.empty else d.exposed),
-          if d.seqTop then C11.Footprint.empty else pr.union d.pending, ?_, ?_,
-          nsteps_of_stepList (rb_step_unseq_r hmem hla hdw hlw hhrw hnf)⟩
-  · cases C11.hasActiveCall r || C11.hasActiveCall r' <;> simp [C11.Footprint.union, hhrw, hdw, C11.Footprint.empty]
-  · cases d.seqTop <;> simp [C11.Footprint.union, hpw, hdpw, C11.Footprint.empty]
-
-private theorem nsteps_ex_unseq_l_pure {l l' r ef : ExecExpr} {hl hr pl pr : C11.Footprint}
-    {ks : List Frame} {st? : Option (Activation × CType)} {σ σf : State}
-    (hdet : (C11.Effect.empty, l', σ) ∈ C11.stepsTagged l σ)
-    (hra : C11.hasActiveCall r = false)
-    (hplw : hl.writes = []) (hrw : hr.writes = [])
-    (hnf : ∀ reason, l' ≠ .fault reason)
-    (hrest : ∃ n, Language.NSteps n ([ExecExpr.unseq l' r hl hr ks pl pr st?], σ) ([] : List Unit) ([ef], σf)) :
-    ∃ n, Language.NSteps n ([ExecExpr.unseq l r hl hr ks pl pr st?], σ) ([] : List Unit) ([ef], σf) :=
-  nsteps_ex_trans ⟨1, rb_step_det_unseq_l_pure hdet hra hplw hrw hnf⟩ hrest
-
-private theorem nsteps_ex_unseq_r_pure {l r r' ef : ExecExpr} {hl hr pl pr : C11.Footprint}
-    {ks : List Frame} {st? : Option (Activation × CType)} {σ σf : State}
-    (hdet : (C11.Effect.empty, r', σ) ∈ C11.stepsTagged r σ)
-    (hla : C11.hasActiveCall l = false)
-    (hlw : hl.writes = []) (hhrw : hr.writes = [])
-    (hnf : ∀ reason, r' ≠ .fault reason)
-    (hrest : ∃ n, Language.NSteps n ([ExecExpr.unseq l r' hl hr ks pl pr st?], σ) ([] : List Unit) ([ef], σf)) :
-    ∃ n, Language.NSteps n ([ExecExpr.unseq l r hl hr ks pl pr st?], σ) ([] : List Unit) ([ef], σf) :=
-  nsteps_ex_trans ⟨1, rb_step_det_unseq_r_pure hdet hla hlw hhrw hnf⟩ hrest
-
-private theorem accessReadEffect_exposed_writes (te : C11.TagEnv) (p : PtrVal) (τ : CType) :
-    (C11.accessReadEffect te p τ).exposed.writes = [] := by
-  unfold C11.accessReadEffect
-  cases p <;> try rfl
-  dsimp only; cases C11.ptrPhysOffset te _ <;> rfl
-
-private theorem accessReadEffect_pending_writes (te : C11.TagEnv) (p : PtrVal) (τ : CType) :
-    (C11.accessReadEffect te p τ).pending.writes = [] := by
-  unfold C11.accessReadEffect
-  cases p <;> try rfl
-  dsimp only; cases C11.ptrPhysOffset te _ <;> rfl
-
-private theorem nsteps_ex_unseq_l_ro {l l' r ef : ExecExpr} {hl hr pl pr : C11.Footprint}
-    {ks : List Frame} {st? : Option (Activation × CType)} {σ σf : State} {d : C11.Effect}
-    (hmem : (d, l', σ) ∈ C11.stepsTagged l σ)
-    (hra : C11.hasActiveCall r = false)
-    (hdw : d.exposed.writes = []) (hdpw : d.pending.writes = [])
-    (hplw : hl.writes = []) (hrw : hr.writes = []) (hpw : pl.writes = [])
-    (hnf : ∀ reason, l' ≠ .fault reason)
-    (hrest : ∀ hl' pl', hl'.writes = [] → pl'.writes = [] →
-      ∃ n, Language.NSteps n ([ExecExpr.unseq l' r hl' hr ks pl' pr st?], σ) ([] : List Unit) ([ef], σf)) :
-    ∃ n, Language.NSteps n ([ExecExpr.unseq l r hl hr ks pl pr st?], σ) ([] : List Unit) ([ef], σf) := by
-  obtain ⟨hl', pl', hlw', hpw', hs⟩ := rb_step_det_unseq_l_ro hmem hra hdw hdpw hplw hrw hpw hnf
-  exact nsteps_ex_trans ⟨1, hs⟩ (hrest hl' pl' hlw' hpw')
-
-private theorem nsteps_ex_unseq_r_ro {l r r' ef : ExecExpr} {hl hr pl pr : C11.Footprint}
-    {ks : List Frame} {st? : Option (Activation × CType)} {σ σf : State} {d : C11.Effect}
-    (hmem : (d, r', σ) ∈ C11.stepsTagged r σ)
-    (hla : C11.hasActiveCall l = false)
-    (hdw : d.exposed.writes = []) (hdpw : d.pending.writes = [])
-    (hlw : hl.writes = []) (hhrw : hr.writes = []) (hpw : pr.writes = [])
-    (hnf : ∀ reason, r' ≠ .fault reason)
-    (hrest : ∀ hr' pr', hr'.writes = [] → pr'.writes = [] →
-      ∃ n, Language.NSteps n ([ExecExpr.unseq l r' hl hr' ks pl pr' st?], σ) ([] : List Unit) ([ef], σf)) :
-    ∃ n, Language.NSteps n ([ExecExpr.unseq l r hl hr ks pl pr st?], σ) ([] : List Unit) ([ef], σf) := by
-  obtain ⟨hr', pr', hrw', hpw', hs⟩ := rb_step_det_unseq_r_ro hmem hla hdw hdpw hlw hhrw hpw hnf
-  exact nsteps_ex_trans ⟨1, hs⟩ (hrest hr' pr' hrw' hpw')
-
 /-- Formal refutation of Harmonic's buggy `rb_push` (missing `% RB_CAPACITY`):
     under every `Config`, there exists a well-formed concrete state containing a
     live `ring_buffer` with `head = 1, count = 7` (7 valid zeros) such that calling
@@ -4052,22 +2748,11 @@ theorem rb_push_buggy_not_adequate (cfg : Config) :
   let te := P0.tagEnv
   have hte : te = rbTagEnv := rfl
   let amRB : C11.AllocMeta := ⟨.automatic, .declared tRB, 48, 8, false⟩
-  let amP  : C11.AllocMeta := ⟨.automatic, .declared pRB, 8, 8, false⟩
-  let amV  : C11.AllocMeta := ⟨.automatic, .declared tUInt32, 4, 4, false⟩
-  let amT  : C11.AllocMeta := ⟨.automatic, .declared tSize, 8, 8, false⟩
   let bs1L := encodeInt tULong 1
   let bs7L := encodeInt tULong 7
-  let bs8L := encodeInt tULong 8
-  let bs9U := encodeInt tUInt 9
   let pRB0 : PtrVal := .obj (.stack 1) (.single tRB []) 0
   let pH   : PtrVal := rbHeadPtr (.stack 1) tRB []
   let pC   : PtrVal := rbCountPtr (.stack 1) tRB []
-  let pD0  : PtrVal := rbDataElemPtr (.stack 1) tRB [] 0
-  let pD8  : PtrVal := rbDataElemPtr (.stack 1) tRB [] 8
-  let pP   : PtrVal := .obj (.stack 2) (.single pRB []) 0
-  let pV   : PtrVal := .obj (.stack 3) (.single tUInt32 []) 0
-  let pT   : PtrVal := .obj (.stack 4) (.single tSize []) 0
-  let bsP  := C11.encodePtr pRB0
   obtain ⟨m0, hm0⟩ : ∃ m : C11.MemState, m = {
     heap := C11.writeBytesToHeap {} (.stack 1) 0 (List.replicate 48 (.byte 0))
     info := ({} : C11.AllocMapF C11.AllocMeta).insert (.stack 1) amRB
@@ -4080,57 +2765,11 @@ theorem rb_push_buggy_not_adequate (cfg : Config) :
   obtain ⟨m3, hm3⟩ : ∃ m : C11.MemState, m = { m2 with
     heap := C11.writeBytesToHeap m2.heap (.stack 1) 40 bs7L
     effective := m2.effective.insert (.stack 1) (.declared tRB) } := ⟨_, rfl⟩
-  obtain ⟨m4u, hm4u⟩ : ∃ m : C11.MemState, m = {
-    heap := C11.writeBytesToHeap m3.heap (.stack 2) 0 (List.replicate 8 .unspec)
-    info := m3.info.insert (.stack 2) amP
-    life := m3.life.insert (.stack 2) .live
-    effective := m3.effective.insert (.stack 2) (.declared pRB)
-    nextStack := 3, nextHeap := 1 } := ⟨_, rfl⟩
-  obtain ⟨m4, hm4⟩ : ∃ m : C11.MemState, m = { m4u with
-    heap := C11.writeBytesToHeap m4u.heap (.stack 2) 0 bsP
-    effective := m4u.effective.insert (.stack 2) (.declared pRB) } := ⟨_, rfl⟩
-  obtain ⟨m5u, hm5u⟩ : ∃ m : C11.MemState, m = {
-    heap := C11.writeBytesToHeap m4.heap (.stack 3) 0 (List.replicate 4 .unspec)
-    info := m4.info.insert (.stack 3) amV
-    life := m4.life.insert (.stack 3) .live
-    effective := m4.effective.insert (.stack 3) (.declared tUInt32)
-    nextStack := 4, nextHeap := 1 } := ⟨_, rfl⟩
-  obtain ⟨m5, hm5⟩ : ∃ m : C11.MemState, m = { m5u with
-    heap := C11.writeBytesToHeap m5u.heap (.stack 3) 0 bs9U
-    effective := m5u.effective.insert (.stack 3) (.declared tUInt32) } := ⟨_, rfl⟩
-  obtain ⟨m6, hm6⟩ : ∃ m : C11.MemState, m = {
-    heap := C11.writeBytesToHeap m5.heap (.stack 4) 0 (List.replicate 8 .unspec)
-    info := m5.info.insert (.stack 4) amT
-    life := m5.life.insert (.stack 4) .live
-    effective := m5.effective.insert (.stack 4) (.declared tSize)
-    nextStack := 5, nextHeap := 1 } := ⟨_, rfl⟩
-  obtain ⟨m7, hm7⟩ : ∃ m : C11.MemState, m = { m6 with
-    heap := C11.writeBytesToHeap m6.heap (.stack 4) 0 bs8L
-    effective := m6.effective.insert (.stack 4) (.declared tSize) } := ⟨_, rfl⟩
   let σ3 : State := { prog := P0, cfg := cfg, mem := m3 }
-  let σ4 : State := { prog := P0, cfg := cfg, mem := m4 }
-  let σ5 : State := { prog := P0, cfg := cfg, mem := m5 }
-  let σ6 : State := { prog := P0, cfg := cfg, mem := m6 }
-  let σ7 : State := { prog := P0, cfg := cfg, mem := m7 }
-  -- Distinctness & layout facts
-  have h12 : (AllocId.stack 1 : AllocId) ≠ .stack 2 := by decide
-  have h13 : (AllocId.stack 1 : AllocId) ≠ .stack 3 := by decide
-  have h14 : (AllocId.stack 1 : AllocId) ≠ .stack 4 := by decide
-  have h23 : (AllocId.stack 2 : AllocId) ≠ .stack 3 := by decide
-  have h24 : (AllocId.stack 2 : AllocId) ≠ .stack 4 := by decide
-  have h34 : (AllocId.stack 3 : AllocId) ≠ .stack 4 := by decide
-  have hSzP  : sizeof te pRB = 8 := by rw [hte]; decide
-  have hAlP  : alignof te pRB = 8 := by rw [hte]; decide
-  have hSzL  : sizeof te tSize = 8 := by rw [hte]; decide
-  have hAlL  : alignof te tSize = 8 := by rw [hte]; decide
-  have hSzU  : sizeof te tUInt32 = 4 := by rw [hte]; decide
-  have hAlU  : alignof te tUInt32 = 4 := by rw [hte]; decide
+  have hSzL : sizeof te tSize = 8 := by rw [hte]; decide
+  have hAlL : alignof te tSize = 8 := by rw [hte]; decide
   have hLen1L : bs1L.length = 8 := encodeInt_length tULong 1
   have hLen7L : bs7L.length = 8 := encodeInt_length tULong 7
-  have hLen8L : bs8L.length = 8 := encodeInt_length tULong 8
-  have hLen9U : bs9U.length = 4 := encodeInt_length tUInt 9
-  have hLenP  : bsP.length = 8 := C11.encodePtr_length pRB0
-  -- Well-formedness of `m3`
   have hwf0 : C11.MemWF te m0 := by
     refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · intro aid; simp [hm0]
@@ -4225,903 +2864,33 @@ theorem rb_push_buggy_not_adequate (cfg : Config) :
         rw [hte]; decide
       simp [amRB, hnc, hCW, hm3, bs7L]
     exact C11.MemWF_storeObj hwf2 hstC
-  -- `RingBufState m3 pRB0 [0,0,0,0,0,0,0]`
   have hrb3 : RingBufState m3 pRB0 [0, 0, 0, 0, 0, 0, 0] := by
     refine ⟨.stack 1, amRB, .declared tRB, fun _ => 0, 1, rfl,
       ⟨Or.inl ⟨rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl, fun _ => rfl⟩,
       by decide, by decide, fun _ _ => by dsimp only; decide, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · intro k hk
-      have hlt : k < 7 := hk
-      match k, hlt with
+      match k, hk with
       | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ => rfl
     · simp [hm3, hm2, hm0]
     · simp [hm3, hm2, hm0]
     · simp [hm3, hm2, hm0]
     · intro k hk
       rw [hm3, hm2, hm0]; dsimp only
-      rw [readBytesFromHeap_writeBytesToHeap_disjoint (Or.inr (Or.inl (by omega))),
-          readBytesFromHeap_writeBytesToHeap_disjoint (Or.inr (Or.inl (by omega)))]
-      have henc0 : encodeInt tUInt 0 = [.byte 0, .byte 0, .byte 0, .byte 0] := rfl
-      have hlen0 : (encodeInt tUInt 0).length = 4 := rfl
-      have haux : C11.readBytesFromHeap
-          (C11.writeBytesToHeap {} (.stack 1) 0 (List.replicate 48 (.byte 0)))
-          (.stack 1) (k * 4) (encodeInt tUInt 0).length = some (encodeInt tUInt 0) := by
-        apply C11.readBytesFromHeap_eq
-        intro i hi
-        have hi4 : i < 4 := by rwa [hlen0] at hi
-        rw [C11.get?_writeBytesToHeap]
-        have hcond : (⟨.stack 1, k * 4 + i⟩ : C11.ByteLoc).aid = .stack 1 ∧
-            0 ≤ (⟨.stack 1, k * 4 + i⟩ : C11.ByteLoc).off ∧
-            (⟨.stack 1, k * 4 + i⟩ : C11.ByteLoc).off < 0 + (List.replicate 48 (MemByte.byte 0)).length := by
-          simp; omega
-        rw [ite_eq_left hcond]
-        have hbi : (encodeInt tUInt 0)[i] = .byte 0 := by
-          match i, hi4 with | 0, _ | 1, _ | 2, _ | 3, _ => rfl
-        have hrep48 : (List.replicate 48 (MemByte.byte 0))[k * 4 + i]! = MemByte.byte 0 := by
-          rw [List.getElem!_eq_getElem?_getD, List.getElem?_replicate]
-          simp [show k * 4 + i < 48 by omega]
-        dsimp only
-        rw [Nat.sub_zero, hrep48]
-        exact congrArg (some ∘ some) hbi.symm
-      rwa [hlen0] at haux
+      rw [C11.IrisLogic.readBytesFromHeap_writeBytesToHeap_disjoint (Or.inr (Or.inl (by omega))),
+          C11.IrisLogic.readBytesFromHeap_writeBytesToHeap_disjoint (Or.inr (Or.inl (by omega))),
+          C11.readBytesFromHeap_writeBytesToHeap_inside (by omega) (by simp; omega)]
+      simp only [Nat.sub_zero, List.drop_replicate, List.take_replicate]
+      rw [Nat.min_eq_left (by omega)]
+      rfl
     · rw [hm3, hm2]; dsimp only
-      rw [readBytesFromHeap_writeBytesToHeap_disjoint (Or.inr (Or.inl (by omega)))]
+      rw [C11.IrisLogic.readBytesFromHeap_writeBytesToHeap_disjoint (Or.inr (Or.inl (by omega)))]
       simpa [hLen1L] using C11.readBytesFromHeap_writeBytesToHeap (h := m0.heap) (aid := .stack 1) (start := 32) (bs := bs1L)
     · rw [hm3]; dsimp only
       change C11.readBytesFromHeap (C11.writeBytesToHeap m2.heap (.stack 1) 40 bs7L) (.stack 1) 40 8 = some bs7L
       simpa [hLen7L] using C11.readBytesFromHeap_writeBytesToHeap (h := m2.heap) (aid := .stack 1) (start := 40) (bs := bs7L)
   refine ⟨σ3, pRB0, hwf3, rfl, rfl, hrb3, ?_⟩
   intro φ
-  -- `createStack` facts
-  have hcs2 : C11.createStack te m3 pRB false = .ok (.stack 2, pP, m4u) := by
-    simp [C11.createStack, C11.initialDeclaredPtr, hSzP, hAlP, hm3, hm2, hm0, pP, hm4u, amP]
-  have hcs3 : C11.createStack te m4 tUInt32 false = .ok (.stack 3, pV, m5u) := by
-    simp [C11.createStack, C11.initialDeclaredPtr, hSzU, hAlU, hm4, hm4u, hm3, hm2, hm0, pV, hm5u, amV]
-  have hcs4 : C11.createStack te m5 tSize false = .ok (.stack 4, pT, m6) := by
-    simp [C11.createStack, C11.initialDeclaredPtr, hSzL, hAlL, hm5, hm5u, hm4, hm4u, hm3, hm2, hm0, pT, hm6, amT]
-  -- `requireLive` lookups
-  have hreq6_1 : C11.requireLive m6 (.stack 1) = .ok amRB := by
-    have hL : m6.life.get? (.stack 1) = some .live := by
-      rw [hm6, hm5, hm5u, hm4, hm4u, hm3, hm2, hm0]; dsimp only
-      rw [C11.ext_get?_insert_ne _ _ h14.symm, C11.ext_get?_insert_ne _ _ h13.symm, C11.ext_get?_insert_ne _ _ h12.symm, C11.ext_get?_insert_self]
-    have hI : m6.info.get? (.stack 1) = some amRB := by
-      rw [hm6, hm5, hm5u, hm4, hm4u, hm3, hm2, hm0]; dsimp only
-      rw [C11.ext_get?_insert_ne _ _ h14.symm, C11.ext_get?_insert_ne _ _ h13.symm, C11.ext_get?_insert_ne _ _ h12.symm, C11.ext_get?_insert_self]
-    simp only [C11.requireLive, hL, hI]
-  have hreq7_1 : C11.requireLive m7 (.stack 1) = .ok amRB := by rw [hm7]; exact hreq6_1
-  have hreq6_2 : C11.requireLive m6 (.stack 2) = .ok amP := by
-    have hL : m6.life.get? (.stack 2) = some .live := by
-      rw [hm6, hm5, hm5u, hm4, hm4u]; dsimp only
-      rw [C11.ext_get?_insert_ne _ _ h24.symm, C11.ext_get?_insert_ne _ _ h23.symm, C11.ext_get?_insert_self]
-    have hI : m6.info.get? (.stack 2) = some amP := by
-      rw [hm6, hm5, hm5u, hm4, hm4u]; dsimp only
-      rw [C11.ext_get?_insert_ne _ _ h24.symm, C11.ext_get?_insert_ne _ _ h23.symm, C11.ext_get?_insert_self]
-    simp only [C11.requireLive, hL, hI]
-  have hreq7_2 : C11.requireLive m7 (.stack 2) = .ok amP := by rw [hm7]; exact hreq6_2
-  have hreq7_3 : C11.requireLive m7 (.stack 3) = .ok amV := by
-    have hL : m7.life.get? (.stack 3) = some .live := by
-      rw [hm7, hm6, hm5, hm5u]; dsimp only
-      rw [C11.ext_get?_insert_ne _ _ h34.symm, C11.ext_get?_insert_self]
-    have hI : m7.info.get? (.stack 3) = some amV := by
-      rw [hm7, hm6, hm5, hm5u]; dsimp only
-      rw [C11.ext_get?_insert_ne _ _ h34.symm, C11.ext_get?_insert_self]
-    simp only [C11.requireLive, hL, hI]
-  have hreq4u_2 : C11.requireLive m4u (.stack 2) = .ok amP := by simp [C11.requireLive, hm4u]
-  have hreq5u_3 : C11.requireLive m5u (.stack 3) = .ok amV := by simp [C11.requireLive, hm5u]
-  have hreq6_4 : C11.requireLive m6 (.stack 4) = .ok amT := by simp [C11.requireLive, hm6]
-  have hreq7_4 : C11.requireLive m7 (.stack 4) = .ok amT := by rw [hm7]; exact hreq6_4
-  -- Effective-type lookups
-  have hEff4u_2 : m4u.effective.get? (.stack 2) = some (.declared pRB) := by simp [hm4u]
-  have hEff5u_3 : m5u.effective.get? (.stack 3) = some (.declared tUInt32) := by simp [hm5u]
-  have hEff6_1 : m6.effective.get? (.stack 1) = some (.declared tRB) := by
-    rw [hm6, hm5, hm5u, hm4, hm4u, hm3]; dsimp only
-    rw [C11.ext_get?_insert_ne _ _ h14.symm, C11.ext_get?_insert_ne _ _ h13.symm,
-        C11.ext_get?_insert_ne _ _ h13.symm, C11.ext_get?_insert_ne _ _ h12.symm,
-        C11.ext_get?_insert_ne _ _ h12.symm, C11.ext_get?_insert_self]
-  have hEff6_2 : m6.effective.get? (.stack 2) = some (.declared pRB) := by
-    rw [hm6, hm5, hm5u, hm4]; dsimp only
-    rw [C11.ext_get?_insert_ne _ _ h24.symm, C11.ext_get?_insert_ne _ _ h23.symm,
-        C11.ext_get?_insert_ne _ _ h23.symm, C11.ext_get?_insert_self]
-  have hEff7_2 : m7.effective.get? (.stack 2) = some (.declared pRB) := by
-    rw [hm7]; dsimp only; rw [C11.ext_get?_insert_ne _ _ h24.symm]; exact hEff6_2
-  have hEff7_3 : m7.effective.get? (.stack 3) = some (.declared tUInt32) := by
-    rw [hm7, hm6, hm5]; dsimp only
-    rw [C11.ext_get?_insert_ne _ _ h34.symm, C11.ext_get?_insert_ne _ _ h34.symm, C11.ext_get?_insert_self]
-  have hEff6_4 : m6.effective.get? (.stack 4) = some (.declared tSize) := by simp [hm6]
-  have hEff7_4 : m7.effective.get? (.stack 4) = some (.declared tSize) := by simp [hm7]
-  -- Field shifts, array decay, and out-of-bounds store
-  have hmsH : ∀ m, C11.requireLive m (.stack 1) = .ok amRB →
-      C11.memberShift te m pRB0 "ring_buffer" "head" = .ok pH := by
-    intro m hr; rw [hte]
-    have hdom : C11.resolveDomain rbTagEnv (.single tRB []) = some ⟨0, tRB, 48, 1⟩ := by decide
-    have hlu : C11.lookupTag rbTagEnv "ring_buffer" = some (.structDef [
-      { name := "data", ty := tData, offset := 0, isConst := false },
-      { name := "head", ty := tSize, offset := 32, isConst := false },
-      { name := "count", ty := tSize, offset := 40, isConst := false }] none 48 8) := by decide
-    simp [C11.memberShift, hr, hdom, hlu, pRB0, pH, rbHeadPtr, C11.SubobjDomain.elemPath,
-      C11.findFieldOrd, bind, Except.bind]
-  have hmsC : ∀ m, C11.requireLive m (.stack 1) = .ok amRB →
-      C11.memberShift te m pRB0 "ring_buffer" "count" = .ok pC := by
-    intro m hr; rw [hte]
-    have hdom : C11.resolveDomain rbTagEnv (.single tRB []) = some ⟨0, tRB, 48, 1⟩ := by decide
-    have hlu : C11.lookupTag rbTagEnv "ring_buffer" = some (.structDef [
-      { name := "data", ty := tData, offset := 0, isConst := false },
-      { name := "head", ty := tSize, offset := 32, isConst := false },
-      { name := "count", ty := tSize, offset := 40, isConst := false }] none 48 8) := by decide
-    simp [C11.memberShift, hr, hdom, hlu, pRB0, pC, rbCountPtr, C11.SubobjDomain.elemPath,
-      C11.findFieldOrd, bind, Except.bind]
-  have hmsD : ∀ m, C11.requireLive m (.stack 1) = .ok amRB →
-      C11.memberShift te m pRB0 "ring_buffer" "data" = .ok (rbDataFieldPtr (.stack 1) tRB []) := by
-    intro m hr; rw [hte]
-    have hdom : C11.resolveDomain rbTagEnv (.single tRB []) = some ⟨0, tRB, 48, 1⟩ := by decide
-    have hlu : C11.lookupTag rbTagEnv "ring_buffer" = some (.structDef [
-      { name := "data", ty := tData, offset := 0, isConst := false },
-      { name := "head", ty := tSize, offset := 32, isConst := false },
-      { name := "count", ty := tSize, offset := 40, isConst := false }] none 48 8) := by decide
-    simp [C11.memberShift, hr, hdom, hlu, pRB0, rbDataFieldPtr, C11.SubobjDomain.elemPath,
-      C11.findFieldOrd, bind, Except.bind]
-  have hadD : ∀ m, C11.requireLive m (.stack 1) = .ok amRB →
-      C11.arrayDecay te m (rbDataFieldPtr (.stack 1) tRB []) = .ok pD0 := by
-    intro m hr; rw [hte]
-    have hdom : C11.resolveDomain rbTagEnv (.single tRB [.field 0]) = some ⟨0, tData, 32, 1⟩ := by decide
-    simp [C11.arrayDecay, hr, hdom, rbDataFieldPtr, pD0, rbDataElemPtr,
-      C11.SubobjDomain.elemPath, bind, Except.bind]
-  have hasD8 : C11.arrayShift te m7 pD0 8 = .ok pD8 := by
-    rw [hte]
-    have hdom : C11.resolveDomain rbTagEnv (.array tRB [.field 0]) = some ⟨0, tUInt32, 4, 8⟩ := by decide
-    simp [C11.arrayShift, hreq7_1, pD0, pD8, rbDataElemPtr, hdom, bind, Except.bind]
-  have hstOOB : C11.storeObj te cfg.strictAliasing m7 pD8 tUInt32 (.specified (.int tUInt 9)) false = .error .outOfBounds := by
-    have hdom : C11.resolveDomain te (.array tRB [.field 0]) = some ⟨0, tUInt32, 4, 8⟩ := by rw [hte]; decide
-    have hnc : C11.pathIsConst te amRB.origin (C11.accessPathOf (.array tRB [.field 0]) 8) = false := by
-      rw [hte]; decide
-    simp [C11.storeObj, hreq7_1, amRB, hnc, pD8, rbDataElemPtr, hdom, bind, Except.bind]
-  -- Parameter/local `storeObj` facts
-  have hstP : C11.storeObj te cfg.strictAliasing m4u pP pRB (.specified (.ptr pRB0)) true = .ok m4 := by
-    have hEnc := Examples.Common.encodeObj_ptr_ok te tRB pRB0
-    have hRes : C11.resolveDomain te (.single pRB []) = some ⟨0, pRB, 8, 1⟩ := by rw [hte]; decide
-    have hCW : C11.checkEffectiveWrite te cfg.strictAliasing m4u (.stack 2) amP
-        (C11.accessPathOf (.single pRB []) 0) 0 pRB = .ok (.declared pRB) := by
-      simp only [C11.checkEffectiveWrite, hEff4u_2, hte,
-        show C11.isCharacterType pRB = false by decide,
-        show C11.resolveEffSubobj rbTagEnv pRB (C11.accessPathOf (.single pRB []) 0) 0 pRB = true by decide]
-      cases cfg.strictAliasing <;> rfl
-    simp only [C11.storeObj, hreq4u_2, hRes, hSzP, hAlP, hEnc, pP, bind, Except.bind]
-    rw [show (0 : Nat) * 8 = 0 by omega, show 0 + 0 = 0 by omega, hLenP]
-    simp [amP, hCW, hm4, bsP]
-  have hstV : C11.storeObj te cfg.strictAliasing m5u pV tUInt32 (.specified (.int tUInt 9)) true = .ok m5 := by
-    have hEnc := encodeObj_uint_ok te 9 (by decide)
-    have hRes : C11.resolveDomain te (.single tUInt32 []) = some ⟨0, tUInt32, 4, 1⟩ := by rw [hte]; decide
-    have hCW : C11.checkEffectiveWrite te cfg.strictAliasing m5u (.stack 3) amV
-        (C11.accessPathOf (.single tUInt32 []) 0) 0 tUInt32 = .ok (.declared tUInt32) := by
-      simp only [C11.checkEffectiveWrite, hEff5u_3, hte,
-        show C11.isCharacterType tUInt32 = false by decide,
-        show C11.resolveEffSubobj rbTagEnv tUInt32 (C11.accessPathOf (.single tUInt32 []) 0) 0 tUInt32 = true by decide]
-      cases cfg.strictAliasing <;> rfl
-    simp only [C11.storeObj, hreq5u_3, hRes, hSzU, hAlU, hEnc, pV, bind, Except.bind]
-    rw [show (0 : Nat) * 4 = 0 by omega, show 0 + 0 = 0 by omega, hLen9U]
-    simp [amV, hCW, hm5, bs9U]
-  have hstT : C11.storeObj te cfg.strictAliasing m6 pT tSize (.specified (.int tULong 8)) true = .ok m7 := by
-    have hEnc := encodeObj_ulong_ok te 8 (by decide)
-    have hRes : C11.resolveDomain te (.single tSize []) = some ⟨0, tSize, 8, 1⟩ := by rw [hte]; decide
-    have hCW : C11.checkEffectiveWrite te cfg.strictAliasing m6 (.stack 4) amT
-        (C11.accessPathOf (.single tSize []) 0) 0 tSize = .ok (.declared tSize) := by
-      simp only [C11.checkEffectiveWrite, hEff6_4, hte,
-        show C11.isCharacterType tSize = false by decide,
-        show C11.resolveEffSubobj rbTagEnv tSize (C11.accessPathOf (.single tSize []) 0) 0 tSize = true by decide]
-      cases cfg.strictAliasing <;> rfl
-    simp only [C11.storeObj, hreq6_4, hRes, hSzL, hAlL, hEnc, pT, bind, Except.bind]
-    rw [show (0 : Nat) * 8 = 0 by omega, show 0 + 0 = 0 by omega, hLen8L]
-    simp [amT, hCW, hm7, bs8L]
-  -- `loadObj` facts
-  have hReadP6 : C11.readBytesFromHeap m6.heap (.stack 2) 0 8 = some bsP := by
-    rw [hm6, hm5, hm5u, hm4]; dsimp only
-    rw [readBytesFromHeap_writeBytesToHeap_disjoint (Or.inl h24),
-        readBytesFromHeap_writeBytesToHeap_disjoint (Or.inl h23),
-        readBytesFromHeap_writeBytesToHeap_disjoint (Or.inl h23)]
-    simpa [hLenP] using C11.readBytesFromHeap_writeBytesToHeap (h := m4u.heap) (aid := .stack 2) (start := 0) (bs := bsP)
-  have hReadP7 : C11.readBytesFromHeap m7.heap (.stack 2) 0 8 = some bsP := by
-    rw [hm7]; dsimp only; rw [readBytesFromHeap_writeBytesToHeap_disjoint (Or.inl h24)]; exact hReadP6
-  have hReadH6 : C11.readBytesFromHeap m6.heap (.stack 1) 32 8 = some bs1L := by
-    rw [hm6, hm5, hm5u, hm4, hm4u, hm3, hm2]; dsimp only
-    rw [readBytesFromHeap_writeBytesToHeap_disjoint (Or.inl h14),
-        readBytesFromHeap_writeBytesToHeap_disjoint (Or.inl h13),
-        readBytesFromHeap_writeBytesToHeap_disjoint (Or.inl h13),
-        readBytesFromHeap_writeBytesToHeap_disjoint (Or.inl h12),
-        readBytesFromHeap_writeBytesToHeap_disjoint (Or.inl h12),
-        readBytesFromHeap_writeBytesToHeap_disjoint (Or.inr (Or.inl (by omega)))]
-    simpa [hLen1L] using C11.readBytesFromHeap_writeBytesToHeap (h := m0.heap) (aid := .stack 1) (start := 32) (bs := bs1L)
-  have hReadC6 : C11.readBytesFromHeap m6.heap (.stack 1) 40 8 = some bs7L := by
-    rw [hm6, hm5, hm5u, hm4, hm4u, hm3]; dsimp only
-    rw [readBytesFromHeap_writeBytesToHeap_disjoint (Or.inl h14),
-        readBytesFromHeap_writeBytesToHeap_disjoint (Or.inl h13),
-        readBytesFromHeap_writeBytesToHeap_disjoint (Or.inl h13),
-        readBytesFromHeap_writeBytesToHeap_disjoint (Or.inl h12),
-        readBytesFromHeap_writeBytesToHeap_disjoint (Or.inl h12)]
-    simpa [hLen7L] using C11.readBytesFromHeap_writeBytesToHeap (h := m2.heap) (aid := .stack 1) (start := 40) (bs := bs7L)
-  have hReadT7 : C11.readBytesFromHeap m7.heap (.stack 4) 0 8 = some bs8L := by
-    rw [hm7]; dsimp only
-    simpa [hLen8L] using C11.readBytesFromHeap_writeBytesToHeap (h := m6.heap) (aid := .stack 4) (start := 0) (bs := bs8L)
-  have hReadV7 : C11.readBytesFromHeap m7.heap (.stack 3) 0 4 = some bs9U := by
-    rw [hm7, hm6, hm5]; dsimp only
-    rw [readBytesFromHeap_writeBytesToHeap_disjoint (Or.inl h34),
-        readBytesFromHeap_writeBytesToHeap_disjoint (Or.inl h34)]
-    simpa [hLen9U] using C11.readBytesFromHeap_writeBytesToHeap (h := m5u.heap) (aid := .stack 3) (start := 0) (bs := bs9U)
-  have hldP6 : C11.loadObj te cfg.strictAliasing m6 pP pRB = .ok (.specified (.ptr pRB0)) := by
-    have hRes : C11.resolveDomain te (.single pRB []) = some ⟨0, pRB, 8, 1⟩ := by rw [hte]; decide
-    have hCR : C11.checkEffectiveRead te cfg.strictAliasing m6 (.stack 2) (C11.accessPathOf (.single pRB []) 0) 0 pRB = .ok () := by
-      simp only [C11.checkEffectiveRead, hEff6_2, hte,
-        show C11.isCharacterType pRB = false by decide,
-        show C11.resolveEffSubobj rbTagEnv pRB (C11.accessPathOf (.single pRB []) 0) 0 pRB = true by decide]
-      cases cfg.strictAliasing <;> rfl
-    have hDec : C11.decodeObj te pRB bsP = some (.specified (.ptr pRB0)) := by
-      rw [C11.decodeObj_ptr]
-      simp [bsP, C11.encodePtr, C11.decodePtrTyped, List.range, List.range.loop]
-    simp only [C11.loadObj, hreq6_2, hRes, hSzP, hAlP, pP, bind, Except.bind]
-    rw [show (0 : Nat) * 8 = 0 by omega, show 0 + 0 = 0 by omega, hCR, hReadP6]
-    dsimp only; rw [hDec]; simp [amP]
-  have hldP7 : C11.loadObj te cfg.strictAliasing m7 pP pRB = .ok (.specified (.ptr pRB0)) := by
-    have hRes : C11.resolveDomain te (.single pRB []) = some ⟨0, pRB, 8, 1⟩ := by rw [hte]; decide
-    have hCR : C11.checkEffectiveRead te cfg.strictAliasing m7 (.stack 2) (C11.accessPathOf (.single pRB []) 0) 0 pRB = .ok () := by
-      simp only [C11.checkEffectiveRead, hEff7_2, hte,
-        show C11.isCharacterType pRB = false by decide,
-        show C11.resolveEffSubobj rbTagEnv pRB (C11.accessPathOf (.single pRB []) 0) 0 pRB = true by decide]
-      cases cfg.strictAliasing <;> rfl
-    have hDec : C11.decodeObj te pRB bsP = some (.specified (.ptr pRB0)) := by
-      rw [C11.decodeObj_ptr]
-      simp [bsP, C11.encodePtr, C11.decodePtrTyped, List.range, List.range.loop]
-    simp only [C11.loadObj, hreq7_2, hRes, hSzP, hAlP, pP, bind, Except.bind]
-    rw [show (0 : Nat) * 8 = 0 by omega, show 0 + 0 = 0 by omega, hCR, hReadP7]
-    dsimp only; rw [hDec]; simp [amP]
-  have hldH6 : C11.loadObj te cfg.strictAliasing m6 pH tSize = .ok (.specified (.int tULong 1)) := by
-    have hRes : C11.resolveDomain te (.single tRB [.field 1]) = some ⟨32, tSize, 8, 1⟩ := by rw [hte]; decide
-    have hCR : C11.checkEffectiveRead te cfg.strictAliasing m6 (.stack 1) (C11.accessPathOf (.single tRB [.field 1]) 0) 32 tSize = .ok () := by
-      simp only [C11.checkEffectiveRead, hEff6_1, hte,
-        show C11.isCharacterType tSize = false by decide,
-        show C11.resolveEffSubobj rbTagEnv tRB (C11.accessPathOf (.single tRB [.field 1]) 0) 32 tSize = true by decide]
-      cases cfg.strictAliasing <;> rfl
-    have hDec : C11.decodeObj te tSize bs1L = some (.specified (.int tULong 1)) := by
-      rw [C11.decodeObj_int te tULong bs1L]
-      simp [bs1L, decodeInt_encodeInt, show inRange tULong 1 = true by decide]
-    simp only [C11.loadObj, hreq6_1, hSzL, hAlL, pH, rbHeadPtr, bind, Except.bind]
-    rw [show C11.resolveDomain te (.single tRB ([] ++ [.field 1])) = some ⟨32, tSize, 8, 1⟩ from by rw [List.nil_append]; exact hRes]
-    dsimp only
-    rw [show C11.accessPathOf (.single tRB ([] ++ [.field 1])) 0 = C11.accessPathOf (.single tRB [.field 1]) 0 by rfl,
-        show (0 : Nat) * 8 = 0 by omega, show 32 + 0 = 32 by omega, hCR, hReadH6]
-    dsimp only; rw [hDec]; simp [amRB]
-  have hldC6 : C11.loadObj te cfg.strictAliasing m6 pC tSize = .ok (.specified (.int tULong 7)) := by
-    have hRes : C11.resolveDomain te (.single tRB [.field 2]) = some ⟨40, tSize, 8, 1⟩ := by rw [hte]; decide
-    have hCR : C11.checkEffectiveRead te cfg.strictAliasing m6 (.stack 1) (C11.accessPathOf (.single tRB [.field 2]) 0) 40 tSize = .ok () := by
-      simp only [C11.checkEffectiveRead, hEff6_1, hte,
-        show C11.isCharacterType tSize = false by decide,
-        show C11.resolveEffSubobj rbTagEnv tRB (C11.accessPathOf (.single tRB [.field 2]) 0) 40 tSize = true by decide]
-      cases cfg.strictAliasing <;> rfl
-    have hDec : C11.decodeObj te tSize bs7L = some (.specified (.int tULong 7)) := by
-      rw [C11.decodeObj_int te tULong bs7L]
-      simp [bs7L, decodeInt_encodeInt, show inRange tULong 7 = true by decide]
-    simp only [C11.loadObj, hreq6_1, hSzL, hAlL, pC, rbCountPtr, bind, Except.bind]
-    rw [show C11.resolveDomain te (.single tRB ([] ++ [.field 2])) = some ⟨40, tSize, 8, 1⟩ from by rw [List.nil_append]; exact hRes]
-    dsimp only
-    rw [show C11.accessPathOf (.single tRB ([] ++ [.field 2])) 0 = C11.accessPathOf (.single tRB [.field 2]) 0 by rfl,
-        show (0 : Nat) * 8 = 0 by omega, show 40 + 0 = 40 by omega, hCR, hReadC6]
-    dsimp only; rw [hDec]; simp [amRB]
-  have hldT7 : C11.loadObj te cfg.strictAliasing m7 pT tSize = .ok (.specified (.int tULong 8)) := by
-    have hRes : C11.resolveDomain te (.single tSize []) = some ⟨0, tSize, 8, 1⟩ := by rw [hte]; decide
-    have hCR : C11.checkEffectiveRead te cfg.strictAliasing m7 (.stack 4) (C11.accessPathOf (.single tSize []) 0) 0 tSize = .ok () := by
-      simp only [C11.checkEffectiveRead, hEff7_4, hte,
-        show C11.isCharacterType tSize = false by decide,
-        show C11.resolveEffSubobj rbTagEnv tSize (C11.accessPathOf (.single tSize []) 0) 0 tSize = true by decide]
-      cases cfg.strictAliasing <;> rfl
-    have hDec : C11.decodeObj te tSize bs8L = some (.specified (.int tULong 8)) := by
-      rw [C11.decodeObj_int te tULong bs8L]
-      simp [bs8L, decodeInt_encodeInt, show inRange tULong 8 = true by decide]
-    simp only [C11.loadObj, hreq7_4, hRes, hSzL, hAlL, pT, bind, Except.bind]
-    rw [show (0 : Nat) * 8 = 0 by omega, show 0 + 0 = 0 by omega, hCR, hReadT7]
-    dsimp only; rw [hDec]; simp [amT]
-  have hldV7 : C11.loadObj te cfg.strictAliasing m7 pV tUInt32 = .ok (.specified (.int tUInt 9)) := by
-    have hRes : C11.resolveDomain te (.single tUInt32 []) = some ⟨0, tUInt32, 4, 1⟩ := by rw [hte]; decide
-    have hCR : C11.checkEffectiveRead te cfg.strictAliasing m7 (.stack 3) (C11.accessPathOf (.single tUInt32 []) 0) 0 tUInt32 = .ok () := by
-      simp only [C11.checkEffectiveRead, hEff7_3, hte,
-        show C11.isCharacterType tUInt32 = false by decide,
-        show C11.resolveEffSubobj rbTagEnv tUInt32 (C11.accessPathOf (.single tUInt32 []) 0) 0 tUInt32 = true by decide]
-      cases cfg.strictAliasing <;> rfl
-    have hDec : C11.decodeObj te tUInt32 bs9U = some (.specified (.int tUInt 9)) := by
-      rw [C11.decodeObj_int te tUInt bs9U]
-      simp [bs9U, decodeInt_encodeInt, show inRange tUInt 9 = true by decide]
-    simp only [C11.loadObj, hreq7_3, hRes, hSzU, hAlU, pV, bind, Except.bind]
-    rw [show (0 : Nat) * 4 = 0 by omega, show 0 + 0 = 0 by omega, hCR, hReadV7]
-    dsimp only; rw [hDec]; simp [amV]
-  -- Activations and frames
-  let kPush : Frame := .call Activation.empty
-  let aB0 : Activation := ⟨some 0, [], [(2, .stack 3), (1, .stack 2)]⟩
-  let aB1 : Activation := ⟨some 0, [{ id := 1, slots := [(3, .stack 4)] }], [(2, .stack 3), (1, .stack 2)]⟩
-  -- Segment 4: enter `rb_push_buggy(pRB0, 9)` directly from `σ3`
-  have h4 : ∃ n4, Language.NSteps n4 ([callFn "rb_push_buggy" [.ofPtr pRB0, .ofInt tUInt 9]], σ3)
-      ([] : List Unit) ([ExecExpr.transfer aB1 (.block 6) [kPush]], σ6) := by
-    apply nsteps_ex_cons
-      (e' := .bindParams 0 [(1, pRB, .ofPtr pRB0), (2, tUInt32, .ofInt tUInt 9)] [] 6 [kPush] [])
-      (σ' := σ3)
-    · simp [callFn, C11.Frontend.Macros.packArgsTuple, C11.stepList, C11.stepsTagged,
-        C11.stepResumeExpr, C11.flattenTupleN, C11.launchCall,
-        C11.valAsPtr?, Val.ofPtr, C11.sigMatches,
-        C11.lookupFunByName, C11.lookupFunByName.go, σ3, P0, ringBufBuggyProg, ringBufBuggyProg_fn_rb_push_buggy,
-        tULong_eq, tUInt_eq, tInt_eq, qNone_eq, kPush]
-    apply nsteps_ex_cons
-      (e' := .bindParams 0 [(2, tUInt32, .ofInt tUInt 9)] [(1, .stack 2)] 6 [kPush] [])
-      (σ' := σ4)
-    · simp [C11.stepList, C11.stepsTagged, C11.valAsLoaded?, Val.ofPtr, hcs2, hstP, σ3, σ4, P0, te]
-    apply nsteps_ex_cons
-      (e' := .bindParams 0 [] [(2, .stack 3), (1, .stack 2)] 6 [kPush] [])
-      (σ' := σ5)
-    · simp [C11.stepList, C11.stepsTagged, C11.valAsLoaded?, Val.ofInt, hcs3, hstV, σ4, σ5, P0, te]
-    apply nsteps_ex_cons (e' := .transfer aB0 (.block 6) [kPush]) (σ' := σ5)
-    · simp [C11.stepList, C11.stepsTagged, aB0]
-    apply nsteps_ex_cons (e' := .enterScope aB0 1 [(3, tSize)] [] (.block 6) [kPush] []) (σ' := σ5)
-    · simp [C11.stepList, C11.stepsTagged, aB0, σ5, P0, ringBufBuggyProg, ringBufBuggyProg_fn_rb_push_buggy,
-        Activation.scopePath, C11.commonPrefixLen, C11.lookupFunById, C11.lookupScopeDef,
-        tULong_eq, tUInt_eq, tInt_eq, qNone_eq]
-    apply nsteps_ex_cons (e' := .enterScope aB0 1 [] [(3, .stack 4)] (.block 6) [kPush] []) (σ' := σ6)
-    · simp only [C11.stepList, C11.stepsTagged, σ5, σ6, show P0.tagEnv = te from rfl, hcs4,
-        List.contains_nil, List.map_cons, List.map_nil, List.mem_singleton]
-    apply nsteps_ex_cons (e' := .transfer aB1 (.block 6) [kPush]) (σ' := σ6)
-    · simp [C11.stepList, C11.stepsTagged, aB0, aB1]
-    exact nsteps_ex_refl
-  -- Segment 5: `bb6` (`rb->count == 8`, false since `7 ≠ 8`) → `transfer aB1 (.block 4)` (in `σ6`)
-  have h5 : ∃ n5, Language.NSteps n5 ([ExecExpr.transfer aB1 (.block 6) [kPush]], σ6)
-      ([] : List Unit) ([ExecExpr.transfer aB1 (.block 4) [kPush]], σ6) := by
-    apply nsteps_ex_cons (e' := .stmt aB1 6 [kPush]) (σ' := σ6)
-    · simp [C11.stepList, C11.stepsTagged, aB1, σ6, P0, ringBufBuggyProg, ringBufBuggyProg_fn_rb_push_buggy,
-        Activation.scopePath, C11.commonPrefixLen, C11.lookupFunById]
-    apply nsteps_ex_cons
-      (e' := .expr aB1 (.binOp .eq tULong (.load tSize (.memberShift (.load pRB (.localAddr 1)) "ring_buffer" "count")) (.convInt tULong (.val (.ofInt tInt 8)))) [.stmt aB1 (.branch 5 4), kPush])
-      (σ' := σ6)
-    · simp [C11.stepList, C11.stepsTagged, aB1, σ6, P0, ringBufBuggyProg, ringBufBuggyProg_fn_rb_push_buggy, C11.lookupFunById,
-        Val.ofInt, tULong_eq, tUInt_eq, tInt_eq, qNone_eq]
-    let ks6 := [Frame.expr aB1 (.binOpJoin .eq tULong), Frame.stmt aB1 (.branch 5 4), kPush]
-    apply nsteps_ex_cons
-      (e' := .unseq (.expr aB1 (.load tSize (.memberShift (.load pRB (.localAddr 1)) "ring_buffer" "count")) [])
-        (.expr aB1 (.convInt tULong (.val (.ofInt tInt 8))) []) .empty .empty ks6 .empty .empty none)
-      (σ' := σ6)
-    · simp [C11.stepList, C11.stepsTagged, ks6, C11.ExecExpr.unseqInit]
-    apply nsteps_ex_unseq_l_pure
-    · simp [C11.stepsTagged]; rfl
-    · rfl
-    · rfl
-    · rfl
-    · intro _ h; cases h
-    apply nsteps_ex_unseq_l_pure
-    · simp [C11.stepsTagged]; rfl
-    · rfl
-    · rfl
-    · rfl
-    · intro _ h; cases h
-    apply nsteps_ex_unseq_l_pure
-    · simp [C11.stepsTagged]; rfl
-    · rfl
-    · rfl
-    · rfl
-    · intro _ h; cases h
-    apply nsteps_ex_unseq_l_pure
-    · simp [C11.stepsTagged, aB1, σ6, P0, ringBufBuggyProg, ringBufBuggyProg_fn_rb_push_buggy, C11.lookupFunById,
-        C11.lookupSlot, C11.lookupSlotInScopes, C11.lookupDeclType,
-        C11.initialDeclaredPtr, finish]; rfl
-    · rfl
-    · rfl
-    · rfl
-    · intro _ h; cases h
-    apply nsteps_ex_unseq_l_ro
-    · simp only [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr, σ6, P0,
-        qNone_eq, show CType.ptr qNone (CType.struct "ring_buffer") = pRB from rfl,
-        show ringBufBuggyProg.tagEnv = te from rfl,
-        show PtrVal.obj (.stack 2) (.single pRB []) 0 = pP from rfl, hldP6, finish, List.mem_singleton]
-      exact rfl
-    · rfl
-    · simp [accessReadEffect_exposed_writes]
-    · simp [accessReadEffect_pending_writes]
-    · rfl
-    · rfl
-    · rfl
-    · intro _ h; cases h
-    intro hl1 pl1 hlw1 hpw1
-    apply nsteps_ex_unseq_l_pure
-    · simp only [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr, σ6, P0,
-        show ringBufBuggyProg.tagEnv = te from rfl, hmsC m6 hreq6_1, finish, List.mem_singleton]
-      exact rfl
-    · rfl
-    · exact hlw1
-    · rfl
-    · intro _ h; cases h
-    apply nsteps_ex_unseq_l_ro
-    · simp only [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, σ6, P0,
-        show ringBufBuggyProg.tagEnv = te from rfl, hldC6, finish, List.mem_singleton]
-      exact rfl
-    · rfl
-    · simp [accessReadEffect_exposed_writes]
-    · simp [accessReadEffect_pending_writes]
-    · exact hlw1
-    · rfl
-    · exact hpw1
-    · intro _ h; cases h
-    intro hl2 pl2 hlw2 _
-    apply nsteps_ex_unseq_r_pure (r' := .expr aB1 (.val (.ofInt tInt 8)) [.expr aB1 (.convInt tULong)])
-    · simp [C11.stepsTagged]
-    · rfl
-    · exact hlw2
-    · rfl
-    · intro _ h; cases h
-    apply nsteps_ex_unseq_r_pure (r' := finish (.ofInt tInt 8) [.expr aB1 (.convInt tULong)])
-    · simp [C11.stepsTagged, finish]
-    · rfl
-    · exact hlw2
-    · rfl
-    · intro _ h; cases h
-    apply nsteps_ex_unseq_r_pure (r' := .val (.ofInt tULong 8))
-    · simp [C11.stepsTagged, C11.stepResumeExpr, C11.valAsInt?, Val.ofInt, finish,
-        show (tULong.rank = .bool) = false by decide,
-        show C11.convInt tULong 8 = 8 by decide]
-    · rfl
-    · exact hlw2
-    · rfl
-    · intro _ h; cases h
-    apply nsteps_ex_cons (e' := finish (.tuple [.ofInt tULong 7, .ofInt tULong 8]) ks6) (σ' := σ6)
-    · simp [C11.stepList, C11.stepsTagged, Val.ofInt, finish]
-    apply nsteps_ex_cons (e' := finish (.ofInt tInt 0) [.stmt aB1 (.branch 5 4), kPush]) (σ' := σ6)
-    · have hev := evalTermBinOp_eq_ulong 7 8 (by decide) (by decide)
-      simp [C11.stepList, C11.stepsTagged, C11.stepResumeExpr, hev, ks6, finish]
-    apply nsteps_ex_cons (e' := .transfer aB1 (.block 4) [kPush]) (σ' := σ6)
-    · simp [C11.stepList, C11.stepsTagged, C11.stepResumeStmt, C11.valAsTruthy, Val.ofInt, finish]
-    exact nsteps_ex_refl
-  -- Segment 6: `bb4` (`tail = rb->head + rb->count = 1 + 7 = 8`) → `transfer aB1 (.block 3)` (in `σ7`)
-  have h6 : ∃ n6, Language.NSteps n6 ([ExecExpr.transfer aB1 (.block 4) [kPush]], σ6)
-      ([] : List Unit) ([ExecExpr.transfer aB1 (.block 3) [kPush]], σ7) := by
-    apply nsteps_ex_cons (e' := .stmt aB1 4 [kPush]) (σ' := σ6)
-    · simp [C11.stepList, C11.stepsTagged, aB1, σ6, P0, ringBufBuggyProg, ringBufBuggyProg_fn_rb_push_buggy,
-        Activation.scopePath, C11.commonPrefixLen, C11.lookupFunById]
-    let eR := ExecExpr.expr aB1 (.load tSize (.memberShift (.load pRB (.localAddr 1)) "ring_buffer" "count")) []
-    let ks4 := [Frame.expr aB1 (.binOpJoin .add tULong), Frame.stmt aB1 (.initDecl 3 3), kPush]
-    apply nsteps_ex_cons
-      (e' := .expr aB1 (.binOp .add tULong (.load tSize (.memberShift (.load pRB (.localAddr 1)) "ring_buffer" "head")) (.load tSize (.memberShift (.load pRB (.localAddr 1)) "ring_buffer" "count"))) [.stmt aB1 (.initDecl 3 3), kPush])
-      (σ' := σ6)
-    · simp [C11.stepList, C11.stepsTagged, aB1, σ6, P0, ringBufBuggyProg, ringBufBuggyProg_fn_rb_push_buggy, C11.lookupFunById,
-        tULong_eq, tUInt_eq, tInt_eq, qNone_eq]
-    apply nsteps_ex_cons
-      (e' := .unseq (.expr aB1 (.load tSize (.memberShift (.load pRB (.localAddr 1)) "ring_buffer" "head")) [])
-        eR .empty .empty ks4 .empty .empty none)
-      (σ' := σ6)
-    · simp [C11.stepList, C11.stepsTagged, eR, ks4, C11.ExecExpr.unseqInit]
-    -- Left arm: `rb->head` → `1`
-    apply nsteps_ex_unseq_l_pure
-    · simp [C11.stepsTagged]; rfl
-    · rfl
-    · rfl
-    · rfl
-    · intro _ h; cases h
-    apply nsteps_ex_unseq_l_pure
-    · simp [C11.stepsTagged]; rfl
-    · rfl
-    · rfl
-    · rfl
-    · intro _ h; cases h
-    apply nsteps_ex_unseq_l_pure
-    · simp [C11.stepsTagged]; rfl
-    · rfl
-    · rfl
-    · rfl
-    · intro _ h; cases h
-    apply nsteps_ex_unseq_l_pure
-    · simp [C11.stepsTagged, aB1, σ6, P0, ringBufBuggyProg, ringBufBuggyProg_fn_rb_push_buggy, C11.lookupFunById,
-        C11.lookupSlot, C11.lookupSlotInScopes, C11.lookupDeclType,
-        C11.initialDeclaredPtr, finish]; rfl
-    · rfl
-    · rfl
-    · rfl
-    · intro _ h; cases h
-    apply nsteps_ex_unseq_l_ro
-    · simp only [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr, σ6, P0,
-        qNone_eq, show CType.ptr qNone (CType.struct "ring_buffer") = pRB from rfl,
-        show ringBufBuggyProg.tagEnv = te from rfl,
-        show PtrVal.obj (.stack 2) (.single pRB []) 0 = pP from rfl, hldP6, finish, List.mem_singleton]
-      exact rfl
-    · rfl
-    · simp [accessReadEffect_exposed_writes]
-    · simp [accessReadEffect_pending_writes]
-    · rfl
-    · rfl
-    · rfl
-    · intro _ h; cases h
-    intro hl1 pl1 hlw1 hpw1
-    apply nsteps_ex_unseq_l_pure
-    · simp only [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr, σ6, P0,
-        show ringBufBuggyProg.tagEnv = te from rfl, hmsH m6 hreq6_1, finish, List.mem_singleton]
-      exact rfl
-    · rfl
-    · exact hlw1
-    · rfl
-    · intro _ h; cases h
-    apply nsteps_ex_unseq_l_ro
-    · simp only [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, σ6, P0,
-        show ringBufBuggyProg.tagEnv = te from rfl, hldH6, finish, List.mem_singleton]
-      exact rfl
-    · rfl
-    · simp [accessReadEffect_exposed_writes]
-    · simp [accessReadEffect_pending_writes]
-    · exact hlw1
-    · rfl
-    · exact hpw1
-    · intro _ h; cases h
-    intro hl2 pl2 hlw2 _
-    -- Right arm: `rb->count` → `7`
-    apply nsteps_ex_unseq_r_pure
-    · simp [eR, C11.stepsTagged]; rfl
-    · rfl
-    · exact hlw2
-    · rfl
-    · intro _ h; cases h
-    apply nsteps_ex_unseq_r_pure
-    · simp [C11.stepsTagged]; rfl
-    · rfl
-    · exact hlw2
-    · rfl
-    · intro _ h; cases h
-    apply nsteps_ex_unseq_r_pure
-    · simp [C11.stepsTagged]; rfl
-    · rfl
-    · exact hlw2
-    · rfl
-    · intro _ h; cases h
-    apply nsteps_ex_unseq_r_pure
-    · simp [C11.stepsTagged, aB1, σ6, P0, ringBufBuggyProg, ringBufBuggyProg_fn_rb_push_buggy, C11.lookupFunById,
-        C11.lookupSlot, C11.lookupSlotInScopes, C11.lookupDeclType,
-        C11.initialDeclaredPtr, finish]; rfl
-    · rfl
-    · exact hlw2
-    · rfl
-    · intro _ h; cases h
-    apply nsteps_ex_unseq_r_ro
-    · simp only [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr, σ6, P0,
-        qNone_eq, show CType.ptr qNone (CType.struct "ring_buffer") = pRB from rfl,
-        show ringBufBuggyProg.tagEnv = te from rfl,
-        show PtrVal.obj (.stack 2) (.single pRB []) 0 = pP from rfl, hldP6, finish, List.mem_singleton]
-      exact rfl
-    · rfl
-    · simp [accessReadEffect_exposed_writes]
-    · simp [accessReadEffect_pending_writes]
-    · exact hlw2
-    · rfl
-    · rfl
-    · intro _ h; cases h
-    intro hr1 pr1 hrw1 hprw1
-    apply nsteps_ex_unseq_r_pure
-    · simp only [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr, σ6, P0,
-        show ringBufBuggyProg.tagEnv = te from rfl, hmsC m6 hreq6_1, finish, List.mem_singleton]
-      exact rfl
-    · rfl
-    · exact hlw2
-    · exact hrw1
-    · intro _ h; cases h
-    apply nsteps_ex_unseq_r_ro
-    · simp only [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, σ6, P0,
-        show ringBufBuggyProg.tagEnv = te from rfl, hldC6, finish, List.mem_singleton]
-      exact rfl
-    · rfl
-    · simp [accessReadEffect_exposed_writes]
-    · simp [accessReadEffect_pending_writes]
-    · exact hlw2
-    · exact hrw1
-    · exact hprw1
-    · intro _ h; cases h
-    intro hr2 pr2 _ _
-    apply nsteps_ex_cons (e' := finish (.tuple [.ofInt tULong 1, .ofInt tULong 7]) ks4) (σ' := σ6)
-    · simp [C11.stepList, C11.stepsTagged, Val.ofInt, finish]
-    apply nsteps_ex_cons (e' := finish (.ofInt tULong 8) [.stmt aB1 (.initDecl 3 3), kPush]) (σ' := σ6)
-    · have hev : C11.evalTermBinOp .add tULong (.ofInt tULong 1) (.ofInt tULong 7) = .ok (.ofInt tULong 8) := by
-        rw [evalTermBinOp_add_ulong 1 7 (by decide) (by decide)]; simp [C11.wrapUnsigned]
-      simp [C11.stepList, C11.stepsTagged, C11.stepResumeExpr, hev, ks4, finish]
-    apply nsteps_ex_cons (e' := .transfer aB1 (.block 3) [kPush]) (σ' := σ7)
-    · have hfn : C11.lookupFunById P0 0 = some P0.funs[0] := rfl
-      have hty : C11.lookupDeclType P0.funs[0] 3 = some tSize := rfl
-      have hsl : C11.lookupSlot aB1 3 = some (.stack 4) := rfl
-      simp only [C11.stepList, C11.stepsTagged, C11.stepResumeStmt, σ6, σ7, finish,
-        aB1, Option.bind, hfn, hsl, hty, C11.valAsLoaded?, Val.ofInt, C11.initialDeclaredPtr,
-        show P0.tagEnv = te from rfl, show PtrVal.obj (.stack 4) (.single tSize []) 0 = pT from rfl,
-        hstT, List.map_cons, List.map_nil, List.mem_singleton]
-    exact nsteps_ex_refl
-  -- Segment 7: `bb3` (`rb->data[8] = value`) → `ExecExpr.fault .outOfBounds` (in `σ7`)
-  have h7 : ∃ n7, Language.NSteps n7 ([ExecExpr.transfer aB1 (.block 3) [kPush]], σ7)
-      ([] : List Unit) ([ExecExpr.fault .outOfBounds], σ7) := by
-    apply nsteps_ex_cons (e' := .stmt aB1 3 [kPush]) (σ' := σ7)
-    · simp [C11.stepList, C11.stepsTagged, aB1, σ7, P0, ringBufBuggyProg, ringBufBuggyProg_fn_rb_push_buggy,
-        Activation.scopePath, C11.commonPrefixLen, C11.lookupFunById]
-    let eV := ExecExpr.expr aB1 (.load tUInt32 (.localAddr 2)) []
-    let ks3 := [Frame.stmt aB1 (.next 2), kPush]
-    apply nsteps_ex_cons
-      (e' := .expr aB1 (.store tUInt32 (.arrayShift (.arrayDecay (.memberShift (.load pRB (.localAddr 1)) "ring_buffer" "data")) (.load tSize (.localAddr 3))) (.load tUInt32 (.localAddr 2))) ks3)
-      (σ' := σ7)
-    · simp [C11.stepList, C11.stepsTagged, aB1, σ7, P0, ringBufBuggyProg, ringBufBuggyProg_fn_rb_push_buggy, C11.lookupFunById,
-        tULong_eq, tUInt_eq, tInt_eq, qNone_eq, ks3]
-    apply nsteps_ex_cons
-      (e' := .unseq
-        (.expr aB1 (.arrayShift (.arrayDecay (.memberShift (.load pRB (.localAddr 1)) "ring_buffer" "data")) (.load tSize (.localAddr 3))) [])
-        eV .empty .empty ks3 .empty .empty (some (aB1, tUInt32)))
-      (σ' := σ7)
-    · simp [C11.stepList, C11.stepsTagged, eV, ks3]
-    have hfault : ∃ nf,
-        Language.NSteps nf
-          ([ExecExpr.unseq
-            (.expr aB1 (.arrayShift (.arrayDecay (.memberShift (.load pRB (.localAddr 1)) "ring_buffer" "data"))
-              (.load tSize (.localAddr 3))) [])
-            eV .empty .empty ks3 .empty .empty (some (aB1, tUInt32))], σ7)
-          ([] : List Unit)
-          ([ExecExpr.fault .outOfBounds], σ7) := by
-      let eT : ExecExpr := .expr aB1 (.load tSize (.localAddr 3)) []
-      let kAS := Frame.expr aB1 .arrayShiftJoin
-      have inner_l : ∀ {a1 a2 : ExecExpr} {iha ihb ipa ipb : C11.Footprint} {d : C11.Effect},
-          (d, a2, σ7) ∈ C11.stepsTagged a1 σ7 →
-          d.exposed.writes = [] → d.pending.writes = [] →
-          iha.writes = [] → ihb.writes = [] → ipa.writes = [] → ipb.writes = [] →
-          (∀ reason, a2 ≠ .fault reason) →
-          ∃ iha' ipa', iha'.writes = [] ∧ ipa'.writes = [] ∧
-            (d, ExecExpr.unseq a2 eT iha' ihb [kAS] ipa' ipb none, σ7) ∈
-              C11.stepsTagged (ExecExpr.unseq a1 eT iha ihb [kAS] ipa ipb none) σ7 := by
-        intro a1 a2 iha ihb ipa ipb d hm hdw hdpw ha hb pa pb hnf
-        refine ⟨iha.union (if C11.hasActiveCall a1 || C11.hasActiveCall a2 then C11.Footprint.empty else d.exposed),
-                if d.seqTop then C11.Footprint.empty else ipa.union d.pending, ?_, ?_,
-                rb_stepsTagged_unseq_l hm rfl hdw ha hb hnf⟩
-        · cases C11.hasActiveCall a1 || C11.hasActiveCall a2 <;> simp [C11.Footprint.union, ha, hdw, C11.Footprint.empty]
-        · cases d.seqTop <;> simp [C11.Footprint.union, pa, hdpw, C11.Footprint.empty]
-      have inner_r : ∀ {b1 b2 : ExecExpr} {iha ihb ipa ipb : C11.Footprint} {d : C11.Effect},
-          (d, b2, σ7) ∈ C11.stepsTagged b1 σ7 →
-          d.exposed.writes = [] → d.pending.writes = [] →
-          iha.writes = [] → ihb.writes = [] → ipa.writes = [] → ipb.writes = [] →
-          (∀ reason, b2 ≠ .fault reason) →
-          ∃ ihb' ipb', ihb'.writes = [] ∧ ipb'.writes = [] ∧
-            (d, ExecExpr.unseq (.val (.ofPtr pD0)) b2 iha ihb' [kAS] ipa ipb' none, σ7) ∈
-              C11.stepsTagged (ExecExpr.unseq (.val (.ofPtr pD0)) b1 iha ihb [kAS] ipa ipb none) σ7 := by
-        intro b1 b2 iha ihb ipa ipb d hm hdw hdpw ha hb pa pb hnf
-        refine ⟨ihb.union (if C11.hasActiveCall b1 || C11.hasActiveCall b2 then C11.Footprint.empty else d.exposed),
-                if d.seqTop then C11.Footprint.empty else ipb.union d.pending, ?_, ?_,
-                rb_stepsTagged_unseq_r hm rfl hdw ha hb hnf⟩
-        · cases C11.hasActiveCall b1 || C11.hasActiveCall b2 <;> simp [C11.Footprint.union, hb, hdw, C11.Footprint.empty]
-        · cases d.seqTop <;> simp [C11.Footprint.union, pb, hdpw, C11.Footprint.empty]
-      -- Step `arrayShift` into inner `unseq`, evaluate left (`pD0`), evaluate right (`8`), join → `pD8`
-      apply nsteps_ex_unseq_l_pure
-      · simp [C11.stepsTagged, C11.ExecExpr.unseqInit]; rfl
-      · rfl
-      · rfl
-      · rfl
-      · intro _ h; cases h
-      have il_step : ∀ {a1 a2 : ExecExpr} {iha ihb ipa ipb hl pl : C11.Footprint} {d : C11.Effect} {ef : ExecExpr},
-          (d, a2, σ7) ∈ C11.stepsTagged a1 σ7 →
-          d.exposed.writes = [] → d.pending.writes = [] →
-          iha.writes = [] → ihb.writes = [] → ipa.writes = [] → ipb.writes = [] →
-          hl.writes = [] → pl.writes = [] →
-          (∀ reason, a2 ≠ .fault reason) →
-          (∀ iha' ipa' hl' pl', iha'.writes = [] → ipa'.writes = [] → hl'.writes = [] → pl'.writes = [] →
-            ∃ n, Language.NSteps n
-              ([ExecExpr.unseq (.unseq a2 eT iha' ihb [kAS] ipa' ipb none) eV hl' .empty ks3 pl' .empty (some (aB1, tUInt32))], σ7)
-              ([] : List Unit) ([ef], σ7)) →
-          ∃ n, Language.NSteps n
-            ([ExecExpr.unseq (.unseq a1 eT iha ihb [kAS] ipa ipb none) eV hl .empty ks3 pl .empty (some (aB1, tUInt32))], σ7)
-            ([] : List Unit) ([ef], σ7) := by
-        intro a1 a2 iha ihb ipa ipb hl pl d ef hm hdw hdpw ha hb pa pb hlw hpw hnf hrest
-        obtain ⟨iha', ipa', ha', pa', hm'⟩ := inner_l hm hdw hdpw ha hb pa pb hnf
-        exact nsteps_ex_unseq_l_ro hm' rfl hdw hdpw hlw rfl hpw (by intro _ h; cases h) (fun hl' pl' hlw' hpw' => hrest iha' ipa' hl' pl' ha' pa' hlw' hpw')
-      have ir_step : ∀ {b1 b2 : ExecExpr} {iha ihb ipa ipb hl pl : C11.Footprint} {d : C11.Effect} {ef : ExecExpr},
-          (d, b2, σ7) ∈ C11.stepsTagged b1 σ7 →
-          d.exposed.writes = [] → d.pending.writes = [] →
-          iha.writes = [] → ihb.writes = [] → ipa.writes = [] → ipb.writes = [] →
-          hl.writes = [] → pl.writes = [] →
-          (∀ reason, b2 ≠ .fault reason) →
-          (∀ ihb' ipb' hl' pl', ihb'.writes = [] → ipb'.writes = [] → hl'.writes = [] → pl'.writes = [] →
-            ∃ n, Language.NSteps n
-              ([ExecExpr.unseq (.unseq (.val (.ofPtr pD0)) b2 iha ihb' [kAS] ipa ipb' none) eV hl' .empty ks3 pl' .empty (some (aB1, tUInt32))], σ7)
-              ([] : List Unit) ([ef], σ7)) →
-          ∃ n, Language.NSteps n
-            ([ExecExpr.unseq (.unseq (.val (.ofPtr pD0)) b1 iha ihb [kAS] ipa ipb none) eV hl .empty ks3 pl .empty (some (aB1, tUInt32))], σ7)
-            ([] : List Unit) ([ef], σ7) := by
-        intro b1 b2 iha ihb ipa ipb hl pl d ef hm hdw hdpw ha hb pa pb hlw hpw hnf hrest
-        obtain ⟨ihb', ipb', hb', pb', hm'⟩ := inner_r hm hdw hdpw ha hb pa pb hnf
-        exact nsteps_ex_unseq_l_ro hm' rfl hdw hdpw hlw rfl hpw (by intro _ h; cases h) (fun hl' pl' hlw' hpw' => hrest ihb' ipb' hl' pl' hb' pb' hlw' hpw')
-      -- Inner left arm: `rb->data` → `pD0`
-      apply il_step
-      · simp only [C11.stepsTagged, List.mem_singleton]; exact rfl
-      · rfl
-      · rfl
-      · rfl
-      · rfl
-      · rfl
-      · rfl
-      · rfl
-      · rfl
-      · intro _ h; cases h
-      intro ia1 pa1 hl1 pl1 hia1 hpa1 hlw1 hpw1
-      apply il_step
-      · simp only [C11.stepsTagged, List.mem_singleton]; exact rfl
-      · rfl
-      · rfl
-      · exact hia1
-      · rfl
-      · exact hpa1
-      · rfl
-      · exact hlw1
-      · exact hpw1
-      · intro _ h; cases h
-      intro ia2 pa2 hl2 pl2 hia2 hpa2 hlw2 hpw2
-      apply il_step
-      · simp only [C11.stepsTagged, List.mem_singleton]; exact rfl
-      · rfl
-      · rfl
-      · exact hia2
-      · rfl
-      · exact hpa2
-      · rfl
-      · exact hlw2
-      · exact hpw2
-      · intro _ h; cases h
-      intro ia3 pa3 hl3 pl3 hia3 hpa3 hlw3 hpw3
-      apply il_step
-      · have hfn : C11.lookupFunById P0 0 = some P0.funs[0] := rfl
-        have hsl : C11.lookupSlot aB1 1 = some (.stack 2) := rfl
-        have hty : C11.lookupDeclType P0.funs[0] 1 = some pRB := rfl
-        simp only [C11.stepsTagged, σ7, aB1, Option.bind, hfn, hsl, hty,
-          C11.initialDeclaredPtr, show PtrVal.obj (.stack 2) (.single pRB []) 0 = pP from rfl,
-          finish, List.mem_singleton]
-        exact rfl
-      · rfl
-      · rfl
-      · exact hia3
-      · rfl
-      · exact hpa3
-      · rfl
-      · exact hlw3
-      · exact hpw3
-      · intro _ h; cases h
-      intro ia5 pa5 hl5 pl5 hia5 hpa5 hlw5 hpw5
-      apply il_step
-      · simp only [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr, σ7, P0,
-          show ringBufBuggyProg.tagEnv = te from rfl, hldP7, finish, List.mem_singleton]
-        exact rfl
-      · simp [accessReadEffect_exposed_writes]
-      · simp [accessReadEffect_pending_writes]
-      · exact hia5
-      · rfl
-      · exact hpa5
-      · rfl
-      · exact hlw5
-      · exact hpw5
-      · intro _ h; cases h
-      intro ia6 pa6 hl6 pl6 hia6 hpa6 hlw6 hpw6
-      apply il_step
-      · simp only [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr, σ7, P0,
-          show ringBufBuggyProg.tagEnv = te from rfl, hmsD m7 hreq7_1, finish, List.mem_singleton]
-        exact rfl
-      · rfl
-      · rfl
-      · exact hia6
-      · rfl
-      · exact hpa6
-      · rfl
-      · exact hlw6
-      · exact hpw6
-      · intro _ h; cases h
-      intro ia7 pa7 hl7 pl7 hia7 hpa7 hlw7 hpw7
-      apply il_step
-      · simp only [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr, σ7, P0,
-          show ringBufBuggyProg.tagEnv = te from rfl, hadD m7 hreq7_1, finish, List.mem_singleton]
-        exact rfl
-      · rfl
-      · rfl
-      · exact hia7
-      · rfl
-      · exact hpa7
-      · rfl
-      · exact hlw7
-      · exact hpw7
-      · intro _ h; cases h
-      intro ia8 pa8 hl8 pl8 hia8 hpa8 hlw8 hpw8
-      -- Inner right arm: `load tSize (localAddr 13)` → `8`
-      apply ir_step
-      · simp only [eT, C11.stepsTagged, List.mem_singleton]; exact rfl
-      · rfl
-      · rfl
-      · exact hia8
-      · rfl
-      · exact hpa8
-      · rfl
-      · exact hlw8
-      · exact hpw8
-      · intro _ h; cases h
-      intro ib1 pb1 hl9 pl9 hib1 hpb1 hlw9 hpw9
-      apply ir_step
-      · have hfn : C11.lookupFunById P0 0 = some P0.funs[0] := rfl
-        have hsl : C11.lookupSlot aB1 3 = some (.stack 4) := rfl
-        have hty : C11.lookupDeclType P0.funs[0] 3 = some tSize := rfl
-        simp only [C11.stepsTagged, σ7, aB1, Option.bind, hfn, hsl, hty,
-          C11.initialDeclaredPtr, show PtrVal.obj (.stack 4) (.single tSize []) 0 = pT from rfl,
-          finish, List.mem_singleton]
-        exact rfl
-      · rfl
-      · rfl
-      · exact hia8
-      · exact hib1
-      · exact hpa8
-      · exact hpb1
-      · exact hlw9
-      · exact hpw9
-      · intro _ h; cases h
-      intro ib2 pb2 hl10 pl10 hib2 hpb2 hlw10 hpw10
-      apply ir_step
-      · simp only [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr, σ7, P0,
-          show ringBufBuggyProg.tagEnv = te from rfl, hldT7, finish, List.mem_singleton]
-        exact rfl
-      · simp [accessReadEffect_exposed_writes]
-      · simp [accessReadEffect_pending_writes]
-      · exact hia8
-      · exact hib2
-      · exact hpa8
-      · exact hpb2
-      · exact hlw10
-      · exact hpw10
-      · intro _ h; cases h
-      intro ib3 pb3 hl11 pl11 _ hpb3 hlw11 hpw11
-      -- Inner tuple join → `arrayShiftJoin` → `.val (.ofPtr pD8)`
-      apply nsteps_ex_unseq_l_ro (d := { pending := pa8.union pb3 })
-      · simp [C11.stepsTagged, Val.ofPtr, finish]; rfl
-      · rfl
-      · rfl
-      · simp [C11.Footprint.union, hpa8, hpb3]
-      · exact hlw11
-      · rfl
-      · exact hpw11
-      · intro _ h; cases h
-      intro hl12 pl12 hlw12 hpw12
-      apply nsteps_ex_unseq_l_pure
-      · simp [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, C11.valAsInt?, Val.ofPtr,
-          kAS, σ7, P0, show ringBufBuggyProg.tagEnv = te from rfl, hasD8, finish]; rfl
-      · rfl
-      · exact hlw12
-      · rfl
-      · intro _ h; cases h
-      -- Outer right arm: `load tUInt32 (localAddr 2)` → `9`
-      apply nsteps_ex_unseq_r_pure
-      · simp [eV, C11.stepsTagged]; rfl
-      · rfl
-      · exact hlw12
-      · rfl
-      · intro _ h; cases h
-      apply nsteps_ex_unseq_r_pure
-      · have hfn : C11.lookupFunById P0 0 = some P0.funs[0] := rfl
-        have hsl : C11.lookupSlot aB1 2 = some (.stack 3) := rfl
-        have hty : C11.lookupDeclType P0.funs[0] 2 = some tUInt32 := rfl
-        simp only [C11.stepsTagged, σ7, aB1, Option.bind, hfn, hsl, hty,
-          C11.initialDeclaredPtr, show PtrVal.obj (.stack 3) (.single tUInt32 []) 0 = pV from rfl,
-          finish, List.mem_singleton]
-        exact rfl
-      · rfl
-      · exact hlw12
-      · rfl
-      · intro _ h; cases h
-      apply nsteps_ex_unseq_r_ro
-      · simp only [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr, σ7, P0,
-          show ringBufBuggyProg.tagEnv = te from rfl, hldV7, finish, List.mem_singleton]
-        exact rfl
-      · rfl
-      · simp [accessReadEffect_exposed_writes]
-      · simp [accessReadEffect_pending_writes]
-      · exact hlw12
-      · rfl
-      · rfl
-      · intro _ h; cases h
-      intro hr3 pr3 _ hprw3
-      -- Final step: `storeObj ... pD8 ... = .error .outOfBounds` → `ExecExpr.fault .outOfBounds`!
-      apply nsteps_ex_cons (e' := .fault .outOfBounds) (σ' := σ7)
-      · have hpw : (pl12.union pr3).writes = [] := by simp [C11.Footprint.union, hpw12, hprw3]
-        simp [C11.stepList, C11.stepsTagged, C11.valAsPtr?, C11.valAsLoaded?,
-          C11.Footprint.conflicts, hpw, σ7, P0, show ringBufBuggyProg.tagEnv = te from rfl, hstOOB]
-      exact nsteps_ex_refl
-    exact hfault
-  have hall := nsteps_ex_trans (nsteps_ex_trans (nsteps_ex_trans h4 h5) h6) h7
-  obtain ⟨n, hn⟩ := hall
-  exact not_adequate_of_nsteps_fault hn
+  c11_fault_trace
 
 #print axioms Examples.RingBuffer.rb_fifo_order
 #print axioms Examples.RingBuffer.rb_init_adequate
