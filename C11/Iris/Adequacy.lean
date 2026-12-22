@@ -216,6 +216,271 @@ theorem c11_adequacy_C11S (P : Program) (cfg : Config) (σ₀ : State)
   c11_adequacy (GF := C11S) P cfg σ₀ hinit e φ Hwp
 
 -- =========================================================================
+-- Arbitrary-Initial-State Strong Adequacy (`c11_strong_adequacy_state_C11S`)
+-- =========================================================================
+
+/-- Ghost ownership of all remaining unextracted bytes, metadata, liveness,
+    access permissions, and effective types of an initial concrete `MemState`. -/
+def initialMemMaps {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
+    (h : ByteHeapF (Option MemByte)) (info : AllocMapF AllocMeta) (life : AllocMapF Life)
+    (acc : ByteHeapF AccessPerm) (eff : ByteHeapF EffTypeState) : IProp GF := iprop(
+  ([∗map] l ↦ v ∈ h, bytePts l (.own 1) v) ∗
+  ([∗map] k ↦ v ∈ info, allocInfo k v) ∗
+  ([∗map] k ↦ v ∈ life, G.γlife ↪◯MAP[k] v) ∗
+  ([∗map] l ↦ v ∈ acc, G.γaccess ↪◯MAP[l] v) ∗
+  ([∗map] l ↦ v ∈ eff, G.γeff ↪◯MAP[l] v))
+
+private theorem bigSepM_extract_rawBytes {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
+    (h : ByteHeapF (Option MemByte)) (aid : AllocId) (start : Nat) (bs : List MemByte)
+    (hbytes : ∀ i (hi : i < bs.length), h.get? ⟨aid, start + i⟩ = some (some bs[i])) :
+    ([∗map] l ↦ v ∈ h, bytePts l (.own 1) v) ⊢
+      rawBytes aid start (.own 1) bs ∗
+      ([∗map] l ↦ v ∈ eraseRange h aid start bs.length, bytePts l (.own 1) v) := by
+  induction bs generalizing h start with
+  | nil =>
+    simp only [rawBytes, List.length_nil, eraseRange]
+    iintro H; isplitr [H]; · itrivial
+    · iexact H
+  | cons b rest ih =>
+    simp only [rawBytes, List.length_cons, eraseRange]
+    have h0 : Std.PartialMap.get? (M := ByteHeapF) h ⟨aid, start⟩ = some (some b) := by
+      rw [ext_partialGet?_eq]
+      exact (hbytes 0 (by simp)).trans (by simp)
+    have hdel := (BigSepM.bigSepM_delete (PROP := IProp GF)
+      (Φ := fun l v => bytePts l (.own 1) v) h0).1
+    rw [ext_partialDelete_eq] at hdel
+    have hrest : ∀ i (hi : i < rest.length),
+        (h.erase ⟨aid, start⟩).get? ⟨aid, (start + 1) + i⟩ = some (some rest[i]) := by
+      intro i hi
+      rw [ext_get?_erase]
+      have hne : (⟨aid, start⟩ : ByteLoc) ≠ ⟨aid, (start + 1) + i⟩ := by
+        intro heq; injection heq with _ ho; omega
+      simp only [hne, ↓reduceIte]
+      have := hbytes (i + 1) (by simp; omega)
+      have heq : start + (i + 1) = (start + 1) + i := by omega
+      rw [heq] at this; simpa using this
+    iintro H
+    icases hdel $$ H with ⟨Hb, Hrem⟩
+    icases ih (h.erase ⟨aid, start⟩) (start + 1) hrest $$ Hrem with ⟨Hr, Hrem'⟩
+    iframe Hb Hr Hrem'
+
+private theorem bigSepM_extract_accessPts {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
+    (m : ByteHeapF AccessPerm) (aid : AllocId) (start len : Nat) (ap : AccessPerm)
+    (hacc : ∀ i, i < len → m.get? ⟨aid, start + i⟩ = some ap) :
+    ([∗map] l ↦ v ∈ m, G.γaccess ↪◯MAP[l] v) ⊢
+      accessPts aid start len (.own 1) ap ∗
+      ([∗map] l ↦ v ∈ eraseRange m aid start len, G.γaccess ↪◯MAP[l] v) := by
+  induction len generalizing m start with
+  | zero =>
+    simp only [accessPts, eraseRange]
+    iintro H; isplitr [H]; · itrivial
+    · iexact H
+  | succ k ih =>
+    simp only [accessPts, eraseRange]
+    have h0 : Std.PartialMap.get? (M := ByteHeapF) m ⟨aid, start⟩ = some ap := by
+      simpa [ext_partialGet?_eq] using hacc 0 (by omega)
+    have hdel := (BigSepM.bigSepM_delete (PROP := IProp GF)
+      (Φ := fun l v => iprop(G.γaccess ↪◯MAP[l] v)) h0).1
+    rw [ext_partialDelete_eq] at hdel
+    have hrest : ∀ i, i < k → (m.erase ⟨aid, start⟩).get? ⟨aid, (start + 1) + i⟩ = some ap := by
+      intro i hi
+      rw [ext_get?_erase]
+      have hne : (⟨aid, start⟩ : ByteLoc) ≠ ⟨aid, (start + 1) + i⟩ := by
+        intro heq; injection heq with _ ho; omega
+      simp only [hne, ↓reduceIte]
+      have := hacc (i + 1) (by omega)
+      have heq : start + (i + 1) = (start + 1) + i := by omega
+      rw [heq] at this; exact this
+    iintro H
+    icases hdel $$ H with ⟨H0, Hrem⟩
+    icases ih (m.erase ⟨aid, start⟩) (start + 1) hrest $$ Hrem with ⟨Hr, Hrem'⟩
+    iframe H0 Hr Hrem'
+
+private theorem bigSepM_extract_effTypePts {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
+    (m : ByteHeapF EffTypeState) (aid : AllocId) (start len : Nat) (E : EffTypeState)
+    (heff : ∀ i, i < len → m.get? ⟨aid, start + i⟩ = some E) :
+    ([∗map] l ↦ v ∈ m, G.γeff ↪◯MAP[l] v) ⊢
+      effTypePts aid start len (.own 1) E ∗
+      ([∗map] l ↦ v ∈ eraseRange m aid start len, G.γeff ↪◯MAP[l] v) := by
+  induction len generalizing m start with
+  | zero =>
+    simp only [effTypePts, eraseRange]
+    iintro H; isplitr [H]; · itrivial
+    · iexact H
+  | succ k ih =>
+    simp only [effTypePts, eraseRange]
+    have h0 : Std.PartialMap.get? (M := ByteHeapF) m ⟨aid, start⟩ = some E := by
+      simpa [ext_partialGet?_eq] using heff 0 (by omega)
+    have hdel := (BigSepM.bigSepM_delete (PROP := IProp GF)
+      (Φ := fun l v => iprop(G.γeff ↪◯MAP[l] v)) h0).1
+    rw [ext_partialDelete_eq] at hdel
+    have hrest : ∀ i, i < k → (m.erase ⟨aid, start⟩).get? ⟨aid, (start + 1) + i⟩ = some E := by
+      intro i hi
+      rw [ext_get?_erase]
+      have hne : (⟨aid, start⟩ : ByteLoc) ≠ ⟨aid, (start + 1) + i⟩ := by
+        intro heq; injection heq with _ ho; omega
+      simp only [hne, ↓reduceIte]
+      have := heff (i + 1) (by omega)
+      have heq : start + (i + 1) = (start + 1) + i := by omega
+      rw [heq] at this; exact this
+    iintro H
+    icases hdel $$ H with ⟨H0, Hrem⟩
+    icases ih (m.erase ⟨aid, start⟩) (start + 1) hrest $$ Hrem with ⟨Hr, Hrem'⟩
+    iframe H0 Hr Hrem'
+
+/-- Extract an exclusive `Slice` from `initialMemMaps`, leaving the rest of the
+    maps intact (with `info` completely preserved because `allocInfo` is persistent). -/
+theorem initialMemMaps_extract_slice {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
+    (h : ByteHeapF (Option MemByte)) (info : AllocMapF AllocMeta) (life : AllocMapF Life)
+    (acc : ByteHeapF AccessPerm) (eff : ByteHeapF EffTypeState)
+    (aid : AllocId) (start : Nat) (am : AllocMeta) (E : EffTypeState) (bs : List MemByte)
+    (hinfo : info.get? aid = some am)
+    (hbytes : ∀ i (hi : i < bs.length), h.get? ⟨aid, start + i⟩ = some (some bs[i]))
+    (hacc : ∀ i, i < bs.length → acc.get? ⟨aid, start + i⟩ = some (accessPermOf am))
+    (heff : ∀ i, i < bs.length → eff.get? ⟨aid, start + i⟩ = some E) :
+    initialMemMaps (GF := GF) h info life acc eff ⊢
+      Slice aid start 1 am E bs ∗
+      initialMemMaps (eraseRange h aid start bs.length) info life
+        (eraseRange acc aid start bs.length) (eraseRange eff aid start bs.length) := by
+  unfold initialMemMaps Slice
+  have hinfo' : Std.PartialMap.get? (M := AllocMapF) info aid = some am := by
+    simpa [ext_partialGet?_eq] using hinfo
+  iintro ⟨Hh, Hi, Hl, Ha, He⟩
+  ihave #Hinf : allocInfo aid am $$ [Hi]
+  · iapply (BigSepM.bigSepM_lookup hinfo')
+    iexact Hi
+  icases bigSepM_extract_rawBytes h aid start bs hbytes $$ Hh with ⟨Hbs, Hh'⟩
+  icases bigSepM_extract_accessPts acc aid start bs.length (accessPermOf am) hacc $$ Ha with ⟨Hacc, Ha'⟩
+  icases bigSepM_extract_effTypePts eff aid start bs.length E heff $$ He with ⟨Heff, He'⟩
+  iframe Hinf Hbs Hacc Heff Hh' Hi Hl Ha' He'
+
+private theorem allocInfo_bigSepM_persist {GF : BundledGFunctors} {hlc : HasLC}
+    [G : C11GS hlc GF] (info : AllocMapF AllocMeta) :
+    ([∗map] k ↦ v ∈ info, G.γinfo ↪◯MAP[k] v) ⊢
+      |==> ([∗map] k ↦ v ∈ info, allocInfo k v) := by
+  iintro H
+  iapply BigSepM.bigSepM_bupd
+  iapply (BigSepM.bigSepM_mono
+    (Φ := fun k v => iprop(G.γinfo ↪◯MAP[k] v))
+    (Ψ := fun k v => iprop(|==> allocInfo k v))
+    (fun {k v} _ => by
+      unfold allocInfo
+      iintro Hk
+      iapply (ghost_map_elem_persist (GF := GF) (H := AllocMapF) G.γinfo k (.own 1) v) $$ Hk))
+  iexact H
+
+/-- Strong adequacy theorem starting from ANY well-formed concrete C11 `State σ₀`,
+    delivering full initial ghost maps (`initialMemMaps`) to `Hwp` and allowing a
+    final-state Iris postcondition `Φ` to be erased against `stateInterp σf`. -/
+theorem c11_strong_adequacy_state {GF : BundledGFunctors} [Gpre : C11GpreS .hasLC GF]
+    (σ₀ : State) (hwf : MemWF σ₀.prog.tagEnv σ₀.mem)
+    (e : ExecExpr) (φ : Val → State → Prop)
+    (Hwp : ∀ [G : C11GS .hasLC GF],
+      G.prog = σ₀.prog → G.cfg = σ₀.cfg →
+      ∃ (Φ : Val → IProp GF),
+        (initialMemMaps (GF := GF) σ₀.mem.heap σ₀.mem.info σ₀.mem.life
+            (expandAccess σ₀.mem) (expandEffective σ₀.mem) ⊢
+          WP e @ Stuckness.NotStuck; ⊤ {{ Φ }}) ∧
+        (∀ v σf ns nt,
+          stateInterp (GF := GF) σf ns [] nt -∗ Φ v -∗ |={⊤, ∅}=> ⌜φ v σf⌝)) :
+    adequate Stuckness.NotStuck e σ₀ φ := by
+  refine (adequate_alt Stuckness.NotStuck e σ₀ φ).mpr ?_
+  intro t2 σ2 hreach
+  obtain ⟨n, κs, hsteps⟩ := (Language.erasedStep_nSteps _ _).mp hreach
+  apply wp_strong_adequacy_gen (GF := GF) (hlc := .hasLC) Stuckness.NotStuck
+    (Hsteps := hsteps) (numLaters := fun _ => 0)
+  iintro %Hinv
+  imod genHeap_init (GF := GF) (H := ByteHeapF) σ₀.mem.heap with ⟨%γh, Hh, HhElems, _⟩
+  imod ghost_map_alloc (GF := GF) (K := AllocId) (V := AllocMeta) (H := AllocMapF) σ₀.mem.info
+    with ⟨%γinfo, Hinfo, HinfoElems⟩
+  imod ghost_map_alloc (GF := GF) (K := AllocId) (V := Life) (H := AllocMapF) σ₀.mem.life
+    with ⟨%γlife, Hlife, HlifeElems⟩
+  imod ghost_map_alloc (GF := GF) (K := ByteLoc) (V := AccessPerm) (H := ByteHeapF) (expandAccess σ₀.mem)
+    with ⟨%γacc, Hacc, HaccElems⟩
+  imod ghost_map_alloc (GF := GF) (K := ByteLoc) (V := EffTypeState) (H := ByteHeapF) (expandEffective σ₀.mem)
+    with ⟨%γeff, Heff, HeffElems⟩
+  letI instGS : C11GS .hasLC GF :=
+    { invGS := Hinv
+      heap := γh
+      infoG := Gpre.info_pre
+      lifeG := Gpre.life_pre
+      accessG := Gpre.access_pre
+      effG := Gpre.eff_pre
+      γinfo := γinfo
+      γlife := γlife
+      γaccess := γacc
+      γeff := γeff
+      prog := σ₀.prog
+      cfg := σ₀.cfg }
+  imod allocInfo_bigSepM_persist (GF := GF) σ₀.mem.info $$ HinfoElems with HinfoPers
+  obtain ⟨Φ, HwpE, Hpost⟩ := @Hwp instGS rfl rfl
+  let stateI : State → Nat → List Unit → Nat → IProp GF := fun σ _ _ _ =>
+    iprop(genHeapInterp (H := ByteHeapF) σ.mem.heap ∗
+          infoAuth σ.mem.info ∗
+          lifeAuth σ.mem.life ∗
+          accessAuth (expandAccess σ.mem) ∗
+          effAuth (expandEffective σ.mem) ∗
+          ⌜MemWF σ₀.prog.tagEnv σ.mem ∧ σ.prog = σ₀.prog ∧ σ.cfg = σ₀.cfg⌝)
+  iexists stateI, [Φ], (fun _ => iprop(True)), (fun _ _ _ _ => fupd_intro)
+  imodintro
+  isplitl [Hh Hinfo Hlife Hacc Heff]
+  · dsimp only [stateI, infoAuth, lifeAuth, accessAuth, effAuth]
+    iframe Hh Hinfo Hlife Hacc Heff
+    ipureintro; exact ⟨hwf, rfl, rfl⟩
+  isplitl [HhElems HinfoPers HlifeElems HaccElems HeffElems]
+  · iapply BigSepL2.bigSepL2_cons.2
+    isplitl [HhElems HinfoPers HlifeElems HaccElems HeffElems]
+    · iapply HwpE
+      unfold initialMemMaps bytePts
+      isplitl [HhElems]; · iexact HhElems
+      isplitl [HinfoPers]; · iexact HinfoPers
+      isplitl [HlifeElems]; · iexact HlifeElems
+      isplitl [HaccElems]; · iexact HaccElems
+      iexact HeffElems
+    · iapply BigSepL2.bigSepL2_nil; itrivial
+  iintro %es' %t2' %Heq %Hlen %HNS Hσ Hes' _
+  icases BigSepL2.bigSepL2_cons_inv_right $$ Hes' with ⟨%e', %_, %Heq', Hφe, Hnil⟩
+  subst Heq' Heq
+  icases BigSepL2.bigSepL2_nil_inv_right $$ Hnil with %Heq
+  subst Heq
+  dsimp only [List.cons_append, List.length_cons, Nat.pred_eq_sub_one, Nat.add_one_sub_one]
+  cases htv : toVal e' with
+  | none =>
+    iapply fupd_mask_intro_discard Std.LawfulSet.empty_subset
+    ipureintro
+    refine ⟨fun v2 t2'' hcons => ?_, fun e2 hs hel => HNS e2 hs hel⟩
+    injection hcons with he2 _; subst he2
+    have htv' : toVal (ToVal.ofVal v2 : ExecExpr) = some v2 := ToVal.toVal_coe v2
+    rw [htv'] at htv; cases htv
+  | some v2 =>
+    ihave Hφv : Φ v2 $$ [Hφe]
+    · simp only [Option.elim_some]
+      iexact Hφe
+    imod Hpost v2 σ2 n t2'.length $$ Hσ Hφv with %hphi
+    iapply fupd_mask_intro_discard Std.LawfulSet.empty_subset
+    ipureintro
+    refine ⟨fun v2' t2'' hcons => ?_, fun e2 hs hel => HNS e2 hs hel⟩
+    injection hcons with he2 _; subst he2
+    have htv' : toVal (ToVal.ofVal v2' : ExecExpr) = some v2' := ToVal.toVal_coe v2'
+    rw [htv'] at htv; injection htv with hv; subst hv
+    exact hphi
+
+/-- Specialized arbitrary-initial-state strong adequacy over `C11S`. -/
+theorem c11_strong_adequacy_state_C11S
+    (σ₀ : State) (hwf : MemWF σ₀.prog.tagEnv σ₀.mem)
+    (e : ExecExpr) (φ : Val → State → Prop)
+    (Hwp : ∀ [G : C11GS .hasLC C11S],
+      G.prog = σ₀.prog → G.cfg = σ₀.cfg →
+      ∃ (Φ : Val → IProp C11S),
+        (initialMemMaps (GF := C11S) σ₀.mem.heap σ₀.mem.info σ₀.mem.life
+            (expandAccess σ₀.mem) (expandEffective σ₀.mem) ⊢
+          WP e @ Stuckness.NotStuck; ⊤ {{ Φ }}) ∧
+        (∀ v σf ns nt,
+          stateInterp (GF := C11S) σf ns [] nt -∗ Φ v -∗ |={⊤, ∅}=> ⌜φ v σf⌝)) :
+    adequate Stuckness.NotStuck e σ₀ φ :=
+  c11_strong_adequacy_state (GF := C11S) σ₀ hwf e φ Hwp
+
+-- =========================================================================
 -- Satisfiability Smoke Test (`malloced ∗ Slice` is satisfiable)
 -- =========================================================================
 
@@ -270,6 +535,7 @@ theorem malloced_and_slice_satisfiable {GF : BundledGFunctors} {hlc : HasLC} [G 
       · iframe Hinfo Hbs Hacc Heff
 
 #print axioms C11.IrisLogic.c11_adequacy_C11S
+#print axioms C11.IrisLogic.c11_strong_adequacy_state_C11S
 #print axioms C11.IrisLogic.malloced_and_slice_satisfiable
 
 end C11.IrisLogic

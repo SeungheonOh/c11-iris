@@ -10,23 +10,26 @@ public import C11.Iris.Adequacy
 public import C11.Iris.Rules
 public import C11.Frontend.RawAST
 public import C11.Frontend.Lower
-public import C11.Frontend.Fixtures
-public import C11.Tests.Memory
-public import C11.Tests.Machine
-public import C11.Examples
-public import C11.SceneMemSafety
+public import C11.Frontend.Macros
 
 @[expose] public section
 
 /-!
 # `c11-iris`: ISO C11 Operational Semantics and `iris-lean` Program Logic
 
-Aggregate root module exporting all core semantics, program-logic, checked
-lowering, and test subsystems, along with axiom audits for the headline
+Aggregate root module exporting the pure core semantics, program-logic, and
+checked frontend subsystems, along with axiom audits for the headline
 soundness, separation-logic, and frontend theorems.
+
+Non-core modules live outside `C11/`:
+- `Tests/` — unit/regression tests and lowering fixtures
+- `Examples/` — verified C examples and UB refutations
+- `CLI.lean` — `c11-check` bounded model-checking CLI
+- `Learn/` — interactive exercises and worked solutions
 -/
 
 #print axioms C11.IrisLogic.c11_adequacy_C11S
+#print axioms C11.IrisLogic.c11_strong_adequacy_state_C11S
 #print axioms C11.IrisLogic.malloced_and_slice_satisfiable
 #print axioms C11.IrisLogic.wp_load_strict
 #print axioms C11.IrisLogic.wp_store_compat
@@ -47,11 +50,3 @@ soundness, separation-logic, and frontend theorems.
 #print axioms C11.IrisLogic.wp_unseq
 #print axioms C11.Frontend.lower_ok_wf
 #print axioms C11.Frontend.initState_ok_of_programWF
-#print axioms C11.Examples.abs_diff_adequate
-#print axioms C11.Examples.swap_ints_adequate
-#print axioms C11.Examples.heap_pair_adequate
-#print axioms C11.Examples.sum_array_adequate
-#print axioms C11.Examples.strict_alias_bug_not_adequate
-#print axioms C11.Examples.unseq_race_bug_not_adequate
-#print axioms C11.SceneMemSafety.scene_finish_spec
-#print axioms C11.SceneMemSafety.scene_mem_safety_adequate

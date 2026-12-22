@@ -68,6 +68,8 @@ structure Qualifiers where
   isRestrict : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
+abbrev qNone : Qualifiers := {}
+
 mutual
   inductive CType where
     | void

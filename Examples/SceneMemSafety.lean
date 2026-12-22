@@ -1,6 +1,6 @@
 module
 
-public import C11.Examples
+public import Examples.Basic
 
 @[expose] public section
 
@@ -34,14 +34,11 @@ This module verifies the pointer, lifetime, refcount, and doubly-linked tree cor
 arrays, `libm`, and external function-pointer callbacks are out of scope.
 -/
 
-namespace C11.SceneMemSafety
+namespace Examples.SceneMemSafety
 
 open Iris Iris.BI
 open Iris.ProgramLogic
-open C11 (CType tInt BinOp Qualifiers PtrVal SubobjDomain PathStep ObjPath
-  LoadedVal ObjVal Val MemByte AllocId AllocMeta EffTypeState AllocOrigin
-  Program FunDef Block Term Instr Config State ExecExpr Activation Frame
-  initState finish encodeInt encodeInt_length)
+open C11
 open C11.IrisLogic (C11S C11GS C11IrisGS Slice PointsTo WritablePointsTo
   malloced stackAlloc FullBlock c11_adequacy_C11S
   wp_val wp_term_val wp_bind_list plugList_expr plugList_unseq
@@ -57,7 +54,7 @@ open C11.IrisLogic (C11S C11GS C11IrisGS Slice PointsTo WritablePointsTo
   boundIndep_readOnly bound_readOnly_union wp_unseq)
 open C11.Frontend (RawType RawField RawTagDef RawParam RawExpr RawStmt RawFun RawTU
   lower lower_ok_wf ProgramWF)
-open C11.Examples (encodeObj_int_ok represents_int_ok encodeObj_ptr_ok represents_ptr_ok
+open Examples.Basic (encodeObj_int_ok represents_int_ok encodeObj_ptr_ok represents_ptr_ok
   rep_int_bytes slice_int_to_wpt slice_ptr_to_wpt slice_unspec4_to_wpt_int slice_unspec8_to_wpt_ptr
   wpt_int_to_fullBlock wpt_ptr_to_fullBlock
   wp_store_ro_sep wp_store_self_ro wpΔ_val_ro wpΔ_localAddr_ro wp_transfer_enter
@@ -68,7 +65,7 @@ open C11.Examples (encodeObj_int_ok represents_int_ok encodeObj_ptr_ok represent
 -- Section 1: Types, Tag Environment, RawTU, and Lowered Program
 -- =========================================================================
 
-abbrev qNone : Qualifiers := C11.Examples.qNone
+abbrev qNone : Qualifiers := Examples.Basic.qNone
 abbrev tNode : CType := .struct "Node"
 abbrev tScene : CType := .struct "Scene"
 abbrev pNode : CType := .ptr qNone tNode
@@ -3943,7 +3940,7 @@ set_option maxHeartbeats 400000 in
 theorem scene_mem_safety_main_wp {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
     (hprog : G.prog = sceneMemSafetyProg) :
     (emp : IProp GF) ⊢
-      WP (C11.Examples.callMain sceneMemSafetyProg) @ Stuckness.NotStuck; ⊤
+      WP (Examples.Basic.callMain sceneMemSafetyProg) @ Stuckness.NotStuck; ⊤
         {{ v, ⌜v = .ofInt tInt 0 ∨ v = .ofInt tInt 1 ∨ v = .ofInt tInt 2⌝ }} := by
   let Φ : Val → IProp GF := fun v => iprop(⌜v = .ofInt tInt 0 ∨ v = .ofInt tInt 1 ∨ v = .ofInt tInt 2⌝)
   have hblk8 : sceneMainFun.blocks[8]? = some { scopes := [1, 2], instr := .eval (.call (.val (.ofPtr (.funPtr "attach_last"))) [tRoot (.localAddr 10), tLdN 12] none) 7 } := rfl
@@ -3960,7 +3957,7 @@ theorem scene_mem_safety_main_wp {GF : BundledGFunctors} {hlc : HasLC} [G : C11G
   have hlkAL : C11.lookupFunByName G.prog "attach_last" = some (4, attachLastFun) := by rw [hprog]; rfl
   have hlkSF : C11.lookupFunByName G.prog "scene_finish" = some (7, sceneFinishFun) := by rw [hprog]; rfl
   iintro _
-  unfold C11.Examples.callMain
+  unfold Examples.Basic.callMain
   iapply wp_call_direct Activation.empty "main" 8 sceneMainFun none [] hlkM rfl rfl; iintro !>
   dsimp only [sceneMainFun]
   iapply wp_bindParams_nil_any 8 [] 14 [C11.Frame.call Activation.empty] []; iintro !>
@@ -4539,7 +4536,7 @@ theorem scene_mem_safety_main_wp {GF : BundledGFunctors} {hlc : HasLC} [G : C11G
 theorem scene_mem_safety_adequate :
     ∀ (cfg : Config) (σ0 : State),
       initState sceneMemSafetyProg cfg = .ok σ0 →
-      adequate Iris.Stuckness.NotStuck (C11.Examples.callMain sceneMemSafetyProg) σ0
+      adequate Iris.Stuckness.NotStuck (Examples.Basic.callMain sceneMemSafetyProg) σ0
         (fun v _ => v = .ofInt tInt 0 ∨ v = .ofInt tInt 1 ∨ v = .ofInt tInt 2) := by
   intro cfg σ0 hinit
   apply c11_adequacy_C11S sceneMemSafetyProg cfg σ0 hinit
@@ -4547,9 +4544,9 @@ theorem scene_mem_safety_adequate :
   exact (Iris.BI.Affine.affine (P := C11.IrisLogic.globalsOwn (GF := C11S) sceneMemSafetyProg)).trans
     (scene_mem_safety_main_wp hprog)
 
-#print axioms C11.SceneMemSafety.scene_finish_spec
-#print axioms C11.SceneMemSafety.scene_mem_safety_adequate
+#print axioms Examples.SceneMemSafety.scene_finish_spec
+#print axioms Examples.SceneMemSafety.scene_mem_safety_adequate
 
 end Specs
 
-end C11.SceneMemSafety
+end Examples.SceneMemSafety

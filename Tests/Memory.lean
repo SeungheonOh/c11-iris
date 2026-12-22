@@ -21,66 +21,11 @@ Kernel-verified checks covering core memory invariants:
 8. `MemWF` preservation across `empty → mallocHeap → storeObj → memcpyBytes → freeHeap`.
 -/
 
-namespace C11.Tests
+namespace Tests.Memory
 
 open C11 (TagEnv CType IntType Qualifiers StorageDuration AllocId computeStructLayout
   sizeof alignof sizeofInt inRange tInt tUChar tLong tPtrdiff)
 open C11
--- =========================================================================
--- Symbolic Codec & Heap Reading Lemmas
--- =========================================================================
-
-theorem encodeObj_int (te : TagEnv) (τi : IntType) (n : Int) (hin : inRange τi n = true) :
-    encodeObj te (.int τi) (.specified (.int τi n)) = some (encodeInt τi n) := by
-  simp [encodeObj, typeDepth, typeDepthAux, encodeObjAux, hin]
-
-theorem decodeObj_int (te : TagEnv) (τi : IntType) (bs : List MemByte) :
-    decodeObj te (.int τi) bs = decodeInt τi bs := by
-  simp [decodeObj, typeDepth, typeDepthAux, decodeObjAux]
-
-theorem encodeObj_ptr (te : TagEnv) (q : Qualifiers) (pt : CType) (p : PtrVal) :
-    encodeObj te (.ptr q pt) (.specified (.ptr p)) = some (encodePtr p) := by
-  simp [encodeObj, typeDepth, typeDepthAux, encodeObjAux]
-
-theorem decodeObj_ptr (te : TagEnv) (q : Qualifiers) (pt : CType) (bs : List MemByte) :
-    decodeObj te (.ptr q pt) bs = decodePtrTyped (.ptr q pt) bs := by
-  simp [decodeObj, typeDepth, typeDepthAux, decodeObjAux]
-
-theorem readBytesFromHeap_eq {h : ByteHeapF (Option MemByte)} {aid : AllocId}
-    {start : Nat} {bs : List MemByte}
-    (hall : ∀ i (hi : i < bs.length), h.get? ⟨aid, start + i⟩ = some (some bs[i])) :
-    readBytesFromHeap h aid start bs.length = some bs := by
-  induction bs generalizing start with
-  | nil => rfl
-  | cons b rest ih =>
-    simp only [List.length_cons, readBytesFromHeap]
-    have h0 : h.get? ⟨aid, start⟩ = some (some b) := by
-      have := hall 0 (by simp)
-      simpa using this
-    rw [h0]
-    have hrest : readBytesFromHeap h aid (start + 1) rest.length = some rest := by
-      apply ih
-      intro i hi
-      have := hall (i + 1) (by simp; omega)
-      have heq : start + (i + 1) = (start + 1) + i := by omega
-      rw [heq] at this
-      simpa using this
-    rw [hrest]; rfl
-
-theorem readBytesFromHeap_writeBytesToHeap {h : ByteHeapF (Option MemByte)}
-    {aid : AllocId} {start : Nat} {bs : List MemByte} :
-    readBytesFromHeap (writeBytesToHeap h aid start bs) aid start bs.length = some bs := by
-  apply readBytesFromHeap_eq
-  intro i hi
-  rw [get?_writeBytesToHeap]
-  have hcond : (⟨aid, start + i⟩ : ByteLoc).aid = aid ∧
-      start ≤ (⟨aid, start + i⟩ : ByteLoc).off ∧
-      (⟨aid, start + i⟩ : ByteLoc).off < start + bs.length :=
-    ⟨rfl, Nat.le_add_right _ _, by dsimp; omega⟩
-  rw [ite_eq_left hcond]
-  have hsub : start + i - start = i := by omega
-  simp [hsub, hi]
-
 -- =========================================================================
 -- Shared LP64 Tag Environments
 -- =========================================================================
@@ -1562,4 +1507,4 @@ theorem malloc_void_plan_rejected :
 #print axioms memcpy_subobj_establishes_eff_type
 #print axioms malloc_void_plan_rejected
 
-end C11.Tests
+end Tests.Memory

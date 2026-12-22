@@ -10,3 +10,7 @@ __pycache__/
 .DS_Store
 *.swp
 *~
+
+# Local learning materials (untracked)
+Learn/
+learn/

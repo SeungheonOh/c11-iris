@@ -1,6 +1,6 @@
 module
 
-public import C11.Frontend.Fixtures
+public import Tests.Fixtures
 public import Std.Data.HashSet
 
 @[expose] public section
@@ -187,9 +187,9 @@ def main (args : List String) : IO UInt32 := do
 
   match fixture? with
   | some nm =>
-    match Fixtures.lookupFixture? nm with
+    match Tests.Fixtures.lookupFixture? nm with
     | none =>
-      IO.eprintln s!"Unknown fixture '{nm}'. Available: {Fixtures.allFixtureNames}"
+      IO.eprintln s!"Unknown fixture '{nm}'. Available: {Tests.Fixtures.allFixtureNames}"
       return 1
     | some (tu, defaultEntry) =>
       runTU tu (entryOverride?.orElse (fun _ => some defaultEntry)) strictA nondetMalloc dumpJson maxStates maxDepth

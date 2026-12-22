@@ -2,8 +2,8 @@ module
 
 public import C11Aristotle.Vocab
 public import C11.Iris.Adequacy
-public import C11.Frontend.Fixtures
-public import C11.SceneMemSafety
+public import Tests.Fixtures
+public import Examples.SceneMemSafety
 
 @[expose] public section
 
@@ -40,7 +40,7 @@ open C11.IrisLogic (C11S C11GS C11IrisGS c11_adequacy_C11S
   wp_call_direct wp_bindParams_nil wp_transfer_block wp_transfer_ret_done
   wp_stmt_ret_some wp_resume_stmt_ret wp_resume_call wp_term_val wp_val)
 open C11.Frontend (RawTU lower lower_ok_wf ProgramWF)
-open C11.Frontend.Fixtures (strictAliasBadTU lower_strictAliasBad_ok)
+open Tests.Fixtures (strictAliasBadTU lower_strictAliasBad_ok)
 open C11Aristotle (mkVocab publicMemberShift ptrToPublic valToPublic)
 
 -- Minimal compiled C function: `int ret42(void) { return 42; }`
@@ -407,10 +407,10 @@ def scene_mem_safety_public_spec {hlc : HasLC} [G : C11GS hlc C11S] : Prop :=
            v = .Vloaded (.LVspecified (.OVinteger 1)) ∨
            v = .Vloaded (.LVspecified (.OVinteger 2))⌝))
 
-/-- Positive Iris proof bridging `C11.SceneMemSafety.scene_mem_safety_main_wp` to
+/-- Positive Iris proof bridging `Examples.SceneMemSafety.scene_mem_safety_main_wp` to
     Aristotle's public `Vocab.wp_ccall` interface. -/
 theorem scene_mem_safety_public_spec_holds {hlc : HasLC} [G : C11GS hlc C11S]
-    (hp : G.prog = C11.SceneMemSafety.sceneMemSafetyProg) :
+    (hp : G.prog = Examples.SceneMemSafety.sceneMemSafetyProg) :
     scene_mem_safety_public_spec (G := G) := by
   unfold scene_mem_safety_public_spec
   change (emp : IProp C11S) ⊢ (match C11.lookupFunByName G.prog "main" with
@@ -425,11 +425,11 @@ theorem scene_mem_safety_public_spec_holds {hlc : HasLC} [G : C11GS hlc C11S]
                 ⌜valToPublic G.prog.tagEnv r = .Vloaded (.LVspecified (.OVinteger 0)) ∨
                  valToPublic G.prog.tagEnv r = .Vloaded (.LVspecified (.OVinteger 1)) ∨
                  valToPublic G.prog.tagEnv r = .Vloaded (.LVspecified (.OVinteger 2))⌝ }}))
-  have hlk : C11.lookupFunByName G.prog "main" = some (8, C11.SceneMemSafety.sceneMainFun) := by
+  have hlk : C11.lookupFunByName G.prog "main" = some (8, Examples.SceneMemSafety.sceneMainFun) := by
     rw [hp]; rfl
-  simp only [hlk, C11.SceneMemSafety.sceneMainFun, List.map_nil, decodeCallArgs]
-  have hmain := C11.SceneMemSafety.scene_mem_safety_main_wp (G := G) hp
-  unfold C11.Examples.callMain at hmain
+  simp only [hlk, Examples.SceneMemSafety.sceneMainFun, List.map_nil, decodeCallArgs]
+  have hmain := Examples.SceneMemSafety.scene_mem_safety_main_wp (G := G) hp
+  unfold Examples.Basic.callMain at hmain
   iintro Hemp
   iapply Iris.wp_wand $$ [Hemp] []
   · iapply hmain $$ Hemp

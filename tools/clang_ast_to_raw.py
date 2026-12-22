@@ -140,7 +140,10 @@ def _split_top_level_commas(s: str) -> List[str]:
     return parts
 
 
-def _parse_type_str(qtype: str) -> Tuple[Dict[str, Any], bool]:
+def _parse_type_str(
+    qtype: str,
+    typedefs: Optional[Dict[str, Tuple[Dict[str, Any], bool]]] = None,
+) -> Tuple[Dict[str, Any], bool]:
     q = qtype.strip()
     # Unwrap outer parentheses if they match the entire string.
     while q.startswith("(") and q.endswith(")"):
@@ -163,7 +166,7 @@ def _parse_type_str(qtype: str) -> Tuple[Dict[str, Any], bool]:
     m_fnptr = re.match(r"^(.*?)\(\s*\*(.*?)\)\s*\((.*)\)\s*$", q)
     if m_fnptr:
         ret_s, ptr_quals_s, params_s = m_fnptr.group(1), m_fnptr.group(2), m_fnptr.group(3)
-        ret_ty, _ = _parse_type_str(ret_s)
+        ret_ty, _ = _parse_type_str(ret_s, typedefs)
         _, pc, pv, pr = _strip_leading_quals(ptr_quals_s)
         variadic = False
         param_tys: List[Dict[str, Any]] = []
@@ -173,7 +176,7 @@ def _parse_type_str(qtype: str) -> Tuple[Dict[str, Any], bool]:
                 if p == "...":
                     variadic = True
                 else:
-                    pt, _ = _parse_type_str(p)
+                    pt, _ = _parse_type_str(p, typedefs)
                     param_tys.append(pt)
         fn_ty = {"kind": "fn", "ret": ret_ty, "params": param_tys, "variadic": variadic}
         return (
@@ -189,7 +192,7 @@ def _parse_type_str(qtype: str) -> Tuple[Dict[str, Any], bool]:
     m_fn = re.match(r"^([^(]+?)\(([^()]*)\)\s*$", q)
     if m_fn and not q.endswith("]"):
         ret_s, params_s = m_fn.group(1).strip(), m_fn.group(2).strip()
-        ret_ty, _ = _parse_type_str(ret_s)
+        ret_ty, _ = _parse_type_str(ret_s, typedefs)
         variadic = False
         param_tys = []
         if params_s and params_s != "void":
@@ -197,7 +200,7 @@ def _parse_type_str(qtype: str) -> Tuple[Dict[str, Any], bool]:
                 if p == "...":
                     variadic = True
                 else:
-                    pt, _ = _parse_type_str(p)
+                    pt, _ = _parse_type_str(p, typedefs)
                     param_tys.append(pt)
         return {"kind": "fn", "ret": ret_ty, "params": param_tys, "variadic": variadic}, False
 
@@ -216,7 +219,7 @@ def _parse_type_str(qtype: str) -> Tuple[Dict[str, Any], bool]:
             star_pos = i
     if star_pos != -1 and star_pos == len(q_no_trail) - 1:
         pointee_s = q_no_trail[:star_pos].strip()
-        pointee_ty, _ = _parse_type_str(pointee_s)
+        pointee_ty, _ = _parse_type_str(pointee_s, typedefs)
         return (
             {
                 "kind": "ptr",
@@ -256,7 +259,7 @@ def _parse_type_str(qtype: str) -> Tuple[Dict[str, Any], bool]:
                 raise ValueError(f"Unsupported non-constant array bound in type: {qtype!r}")
             pos = rb + 1
         if ok_dims and dims:
-            elem_ty, elem_const = _parse_type_str(elem_base)
+            elem_ty, elem_const = _parse_type_str(elem_base, typedefs)
             cur = elem_ty
             for n in reversed(dims):
                 cur = {"kind": "array", "elem": cur, "len": n}
@@ -274,17 +277,61 @@ def _parse_type_str(qtype: str) -> Tuple[Dict[str, Any], bool]:
     if q_core in INT_TYPE_MAP:
         s, r, pc = INT_TYPE_MAP[q_core]
         return {"kind": "int", "intType": mk_int_type(s, r, pc)}, is_const
+    if typedefs and q_core in typedefs:
+        td_ty, td_const = typedefs[q_core]
+        return td_ty, (is_const or td_const)
     raise ValueError(f"Unsupported C type in converter: {qtype!r}")
 
 
-def parse_qual_type(type_obj_or_str: Any) -> Tuple[Dict[str, Any], bool]:
+def parse_qual_type(
+    type_obj_or_str: Any,
+    typedefs: Optional[Dict[str, Tuple[Dict[str, Any], bool]]] = None,
+) -> Tuple[Dict[str, Any], bool]:
     """Parse a Clang type dict (preferring `desugaredQualType`) or raw type string.
     Returns `(raw_type_json, is_outer_const)`."""
     if isinstance(type_obj_or_str, dict):
         qt = type_obj_or_str.get("desugaredQualType") or type_obj_or_str.get("qualType", "")
     else:
         qt = str(type_obj_or_str)
-    return _parse_type_str(qt)
+    return _parse_type_str(qt, typedefs)
+
+
+def _loc_file(loc: Any) -> Optional[str]:
+    if not isinstance(loc, dict):
+        return None
+    f = loc.get("file")
+    if isinstance(f, str) and f:
+        return f
+    for key in ("expansionLoc", "spellingLoc"):
+        sub = loc.get(key)
+        if isinstance(sub, dict):
+            sf = sub.get("file")
+            if isinstance(sf, str) and sf:
+                return sf
+    return None
+
+
+def _is_system_file(path: str) -> bool:
+    return (
+        path.startswith("/usr/include/")
+        or path.startswith("/usr/lib/")
+        or path.startswith("/nix/store/")
+        or "/include/clang/" in path
+    )
+
+
+def _find_record_decl_id(node: Dict[str, Any]) -> Optional[str]:
+    kind = node.get("kind")
+    if kind == "RecordType":
+        decl = node.get("decl")
+        if isinstance(decl, dict) and decl.get("kind") == "RecordDecl" and isinstance(decl.get("id"), str):
+            return decl["id"]
+    for c in node.get("inner", []):
+        if isinstance(c, dict):
+            rid = _find_record_decl_id(c)
+            if rid is not None:
+                return rid
+    return None
 
 
 def is_ptr_or_array_type(ty: Dict[str, Any]) -> bool:
@@ -310,11 +357,16 @@ class Converter:
         self.global_types: Dict[str, Dict[str, Any]] = {}
         self.global_id_map: Dict[str, str] = {}  # clang DeclId -> global name (incl. lifted statics)
         self.funs: List[Dict[str, Any]] = []
+        self.typedefs: Dict[str, Tuple[Dict[str, Any], bool]] = {}
+        self.anon_records: Dict[str, Dict[str, Any]] = {}
         self.decl_ids: Dict[str, int] = {}
         self.next_decl = 1
         self.next_scope = 1
         self.label_names: Dict[str, str] = {}
         self.cur_fn_name: str = ""
+
+    def parse_qual_type(self, type_obj_or_str: Any) -> Tuple[Dict[str, Any], bool]:
+        return parse_qual_type(type_obj_or_str, self.typedefs)
 
     def get_decl_id(self, clang_id: str) -> int:
         if clang_id not in self.decl_ids:
@@ -355,12 +407,26 @@ class Converter:
         return 1
 
     def convert_tu(self, node: Dict[str, Any]) -> Dict[str, Any]:
+        current_file = ""
         for child in node.get("inner", []):
+            lf = _loc_file(child.get("loc"))
+            if lf is not None:
+                current_file = lf
             if child.get("isImplicit"):
                 continue
             kind = child.get("kind")
+            if _is_system_file(current_file):
+                if kind == "TypedefDecl":
+                    self._record_typedef(child, allow_anon=False)
+                continue
             if kind == "RecordDecl" and child.get("completeDefinition"):
-                self.convert_record(child)
+                rname = child.get("name", "")
+                if rname:
+                    self.convert_record(child)
+                elif isinstance(child.get("id"), str):
+                    self.anon_records[child["id"]] = child
+            elif kind == "TypedefDecl":
+                self._record_typedef(child, allow_anon=True)
             elif kind == "VarDecl":
                 self.convert_global(child)
             elif kind == "FunctionDecl" and any(c.get("kind") == "CompoundStmt" for c in child.get("inner", [])):
@@ -377,8 +443,26 @@ class Converter:
             "funs": self.funs,
         }
 
-    def convert_record(self, node: Dict[str, Any]) -> None:
-        name = node.get("name", "")
+    def _record_typedef(self, node: Dict[str, Any], allow_anon: bool) -> None:
+        tname = node.get("name", "")
+        if not tname:
+            return
+        if allow_anon:
+            rec_id = _find_record_decl_id(node)
+            if rec_id is not None and rec_id in self.anon_records:
+                rec_node = self.anon_records.pop(rec_id)
+                self.convert_record(rec_node, override_name=tname)
+                tag_kind = "union" if rec_node.get("tagUsed") == "union" else "struct"
+                self.typedefs[tname] = ({"kind": tag_kind, "tag": tname}, False)
+                return
+        try:
+            ty, is_const = self.parse_qual_type(node["type"])
+            self.typedefs[tname] = (ty, is_const)
+        except ValueError:
+            pass
+
+    def convert_record(self, node: Dict[str, Any], override_name: Optional[str] = None) -> None:
+        name = override_name or node.get("name", "")
         if not name:
             return
         is_union = node.get("tagUsed") == "union"
@@ -390,7 +474,7 @@ class Converter:
             if c.get("kind") == "FieldDecl":
                 if c.get("isBitfield") or "bitWidth" in c:
                     raise ValueError(f"Bitfields are not supported: {name}.{c.get('name', '')}")
-                fty, fconst = parse_qual_type(c["type"])
+                fty, fconst = self.parse_qual_type(c["type"])
                 fields.append({
                     "name": c["name"],
                     "ty": fty,
@@ -531,7 +615,7 @@ class Converter:
         if node.get("storageClass") == "extern" and not node.get("inner"):
             return
         name = node["name"]
-        ty, is_const = parse_qual_type(node["type"])
+        ty, is_const = self.parse_qual_type(node["type"])
         init_node = node["inner"][0] if node.get("inner") else None
         init_bytes = self._encode_const_init(ty, init_node) if init_node is not None else []
         self._register_global(name, ty, is_const, init_bytes, node.get("id", ""))
@@ -556,7 +640,7 @@ class Converter:
                 self._collect_labels(c)
         for c in node.get("inner", []):
             if c.get("kind") == "ParmVarDecl":
-                pty, pconst = parse_qual_type(c["type"])
+                pty, pconst = self.parse_qual_type(c["type"])
                 params.append({
                     "declId": self.get_decl_id(c["id"]),
                     "name": c.get("name", ""),
@@ -567,7 +651,7 @@ class Converter:
                 body = self.convert_stmt(c)
         fn_qt = node["type"].get("desugaredQualType") or node["type"]["qualType"]
         ret_qt = fn_qt.split("(", 1)[0].strip()
-        ret_ty, _ = parse_qual_type(ret_qt)
+        ret_ty, _ = self.parse_qual_type(ret_qt)
         self.funs.append({
             "id": len(self.funs),
             "name": node["name"],
@@ -578,18 +662,36 @@ class Converter:
 
     def _eval_sizeof(self, node: Dict[str, Any]) -> int:
         if "argType" in node:
-            ty, _ = parse_qual_type(node["argType"])
+            ty, _ = self.parse_qual_type(node["argType"])
             return self.sizeof_ty(ty)
         if node.get("inner"):
-            ty, _ = parse_qual_type(node["inner"][0]["type"])
+            ty, _ = self.parse_qual_type(node["inner"][0]["type"])
             return self.sizeof_ty(ty)
         raise ValueError("sizeof node missing argType and operand")
+
+    def _attach_malloc_plan(self, inner: Dict[str, Any], dst_ptr_ty: Dict[str, Any]) -> Dict[str, Any]:
+        if inner.get("k") != "malloc" or inner.get("plan") is not None:
+            return inner
+        if dst_ptr_ty.get("kind") != "ptr":
+            return inner
+        pt = dst_ptr_ty["pointee"]
+        if pt.get("kind") == "void":
+            return inner
+        if pt.get("kind") == "array" and pt.get("len") is None:
+            return inner
+        try:
+            esz = self.sizeof_ty(pt)
+        except Exception:
+            return inner
+        if esz > 0 and inner.get("sz") == esz:
+            return {**inner, "plan": pt}
+        return inner
 
     def _mk_zero(self, ty: Dict[str, Any]) -> Dict[str, Any]:
         return {"k": "intLit", "ty": ty["intType"], "v": "0"}
 
     def _mk_to_bool(self, expr_node: Dict[str, Any]) -> Dict[str, Any]:
-        ty, _ = parse_qual_type(expr_node["type"])
+        ty, _ = self.parse_qual_type(expr_node["type"])
         e = self.convert_expr(expr_node)
         if is_ptr_or_array_type(ty):
             pt = ty["pointee"] if ty["kind"] == "ptr" else ty["elem"]
@@ -598,15 +700,15 @@ class Converter:
             return {"k": "binOp", "op": "ne", "ty": ty["intType"], "e1": e, "e2": self._mk_zero(ty)}
         return e
 
-    def convert_expr(self, node: Dict[str, Any]) -> Dict[str, Any]:
+    def convert_expr(self, node: Dict[str, Any], discard_val: bool = False) -> Dict[str, Any]:
         kind = node.get("kind")
         if kind == "ParenExpr":
-            return self.convert_expr(node["inner"][0])
+            return self.convert_expr(node["inner"][0], discard_val=discard_val)
         if kind == "IntegerLiteral":
-            t, _ = parse_qual_type(node["type"])
+            t, _ = self.parse_qual_type(node["type"])
             return {"k": "intLit", "ty": t["intType"], "v": str(node["value"])}
         if kind == "CharacterLiteral":
-            t, _ = parse_qual_type(node["type"])
+            t, _ = self.parse_qual_type(node["type"])
             return {"k": "intLit", "ty": t["intType"], "v": str(node["value"])}
         if kind == "UnaryExprOrTypeTraitExpr":
             if node.get("name") == "sizeof":
@@ -629,18 +731,18 @@ class Converter:
         if kind == "ImplicitCastExpr":
             ck = node.get("castKind")
             src_node = node["inner"][0]
-            dst, _ = parse_qual_type(node["type"])
+            dst, _ = self.parse_qual_type(node["type"])
             if ck == "NullToPointer":
                 pt = dst["pointee"] if dst["kind"] == "ptr" else {"kind": "void"}
                 return {"k": "nullLit", "pt": pt}
             if ck == "PointerToBoolean":
                 inner = self.convert_expr(src_node)
-                src_ty, _ = parse_qual_type(src_node["type"])
+                src_ty, _ = self.parse_qual_type(src_node["type"])
                 pt = src_ty["pointee"] if src_ty["kind"] == "ptr" else {"kind": "void"}
                 return {"k": "ptrCmp", "op": "ne", "e1": inner, "e2": {"k": "nullLit", "pt": pt}}
             if ck == "IntegralToBoolean":
                 inner = self.convert_expr(src_node)
-                src_ty, _ = parse_qual_type(src_node["type"])
+                src_ty, _ = self.parse_qual_type(src_node["type"])
                 return {"k": "binOp", "op": "ne", "ty": src_ty["intType"], "e1": inner, "e2": self._mk_zero(src_ty)}
             if ck == "FunctionToPointerDecay":
                 return self.convert_expr(src_node)
@@ -652,6 +754,7 @@ class Converter:
             if ck == "IntegralCast" and dst["kind"] == "int":
                 return {"k": "castInt", "dst": dst["intType"], "e": inner}
             if ck == "BitCast" and dst["kind"] == "ptr":
+                inner = self._attach_malloc_plan(inner, dst)
                 return {"k": "castPtr", "dst": dst["pointee"], "e": inner}
             if ck == "NoOp":
                 return inner
@@ -659,18 +762,18 @@ class Converter:
         if kind == "CStyleCastExpr":
             ck = node.get("castKind")
             src_node = node["inner"][0]
-            dst, _ = parse_qual_type(node["type"])
+            dst, _ = self.parse_qual_type(node["type"])
             if ck == "NullToPointer":
                 pt = dst["pointee"] if dst["kind"] == "ptr" else {"kind": "void"}
                 return {"k": "nullLit", "pt": pt}
             if ck == "PointerToBoolean":
                 inner = self.convert_expr(src_node)
-                src_ty, _ = parse_qual_type(src_node["type"])
+                src_ty, _ = self.parse_qual_type(src_node["type"])
                 pt = src_ty["pointee"] if src_ty["kind"] == "ptr" else {"kind": "void"}
                 return {"k": "ptrCmp", "op": "ne", "e1": inner, "e2": {"k": "nullLit", "pt": pt}}
             if ck == "IntegralToBoolean":
                 inner = self.convert_expr(src_node)
-                src_ty, _ = parse_qual_type(src_node["type"])
+                src_ty, _ = self.parse_qual_type(src_node["type"])
                 return {"k": "binOp", "op": "ne", "ty": src_ty["intType"], "e1": inner, "e2": self._mk_zero(src_ty)}
             inner = self.convert_expr(src_node)
             if ck == "NoOp":
@@ -678,6 +781,7 @@ class Converter:
             if dst["kind"] == "int":
                 return {"k": "castInt", "dst": dst["intType"], "e": inner}
             if dst["kind"] == "ptr":
+                inner = self._attach_malloc_plan(inner, dst)
                 return {"k": "castPtr", "dst": dst["pointee"], "e": inner}
             return inner
         if kind == "UnaryOperator":
@@ -691,8 +795,8 @@ class Converter:
                 return inner
             if op in ("++", "--"):
                 delta = 1 if op == "++" else -1
-                is_prefix = not node.get("isPostfix", False)
-                ty, _ = parse_qual_type(node["type"])
+                is_prefix = discard_val or not node.get("isPostfix", False)
+                ty, _ = self.parse_qual_type(node["type"])
                 if is_ptr_or_array_type(ty):
                     new_p = {"k": "arrayShift", "base": {"k": "load", "ty": ty, "addr": inner},
                              "idx": {"k": "intLit", "ty": PTRDIFF_T_TY["intType"], "v": str(delta)}}
@@ -717,14 +821,14 @@ class Converter:
                             "e1": st_expr, "e2": {"k": "intLit", "ty": ty["intType"], "v": "1"}}
             op_map = {"-": "neg", "+": "plus", "~": "bitNot", "!": "logNot"}
             if op in op_map:
-                t, _ = parse_qual_type(node["type"])
+                t, _ = self.parse_qual_type(node["type"])
                 return {"k": "unOp", "op": op_map[op], "ty": t["intType"], "e": inner}
             raise ValueError(f"Unsupported unary op: {op!r}")
         if kind == "CompoundAssignOperator":
             op = node["opcode"][:-1]  # strip trailing '='
             lhs_node = node["inner"][0]
             rhs_node = node["inner"][1]
-            lhs_ty, _ = parse_qual_type(lhs_node["type"])
+            lhs_ty, _ = self.parse_qual_type(lhs_node["type"])
             lhs = self.convert_expr(lhs_node)
             rhs = self.convert_expr(rhs_node)
             op_map = {
@@ -734,12 +838,12 @@ class Converter:
             if is_ptr_or_array_type(lhs_ty) and op in ("+", "-"):
                 idx = rhs
                 if op == "-":
-                    rt, _ = parse_qual_type(rhs_node["type"])
+                    rt, _ = self.parse_qual_type(rhs_node["type"])
                     idx = {"k": "unOp", "op": "neg", "ty": rt["intType"], "e": rhs}
                 new_p = {"k": "arrayShift", "base": {"k": "load", "ty": lhs_ty, "addr": lhs}, "idx": idx}
                 return {"k": "store", "ty": lhs_ty, "addr": lhs, "val": new_p}
             comp_qt = node.get("computeLHSType") or node["type"]
-            comp_ty, _ = parse_qual_type(comp_qt)
+            comp_ty, _ = self.parse_qual_type(comp_qt)
             cur = {"k": "load", "ty": lhs_ty, "addr": lhs}
             if lhs_ty != comp_ty and is_int_type(comp_ty):
                 cur = {"k": "castInt", "dst": comp_ty["intType"], "e": cur}
@@ -751,12 +855,12 @@ class Converter:
             op = node["opcode"]
             lhs_node = node["inner"][0]
             rhs_node = node["inner"][1]
-            lhs_ty, _ = parse_qual_type(lhs_node["type"])
-            rhs_ty, _ = parse_qual_type(rhs_node["type"])
+            lhs_ty, _ = self.parse_qual_type(lhs_node["type"])
+            rhs_ty, _ = self.parse_qual_type(rhs_node["type"])
             lhs = self.convert_expr(lhs_node)
             rhs = self.convert_expr(rhs_node)
             if op == "=":
-                dst, _ = parse_qual_type(node["type"])
+                dst, _ = self.parse_qual_type(node["type"])
                 return {"k": "store", "ty": dst, "addr": lhs, "val": rhs}
             if op == ",":
                 return {"k": "seq", "e1": lhs, "e2": rhs}
@@ -795,17 +899,17 @@ class Converter:
                 "<<": "shl", ">>": "shr", "&": "bitAnd", "|": "bitOr", "^": "bitXor",
             }
             if op in op_map:
-                t, _ = parse_qual_type(node["type"])
+                t, _ = self.parse_qual_type(node["type"])
                 return {"k": "binOp", "op": op_map[op], "ty": t["intType"], "e1": lhs, "e2": rhs}
             raise ValueError(f"Unsupported binary op: {op!r}")
         if kind == "MemberExpr":
             base = self.convert_expr(node["inner"][0])
-            bt, _ = parse_qual_type(node["inner"][0]["type"])
+            bt, _ = self.parse_qual_type(node["inner"][0]["type"])
             tag = bt["pointee"]["tag"] if bt["kind"] == "ptr" else bt["tag"]
             return {"k": "memberShift", "base": base, "tag": tag, "fld": node["name"]}
         if kind == "ArraySubscriptExpr":
             l_node, r_node = node["inner"][0], node["inner"][1]
-            lt, _ = parse_qual_type(l_node["type"])
+            lt, _ = self.parse_qual_type(l_node["type"])
             if is_ptr_or_array_type(lt):
                 b, i = self.convert_expr(l_node), self.convert_expr(r_node)
             else:
@@ -891,7 +995,7 @@ class Converter:
         for v in node.get("inner", []):
             if v.get("kind") != "VarDecl":
                 continue
-            ty, is_const = parse_qual_type(v["type"])
+            ty, is_const = self.parse_qual_type(v["type"])
             if v.get("storageClass") == "static":
                 mangled = f"{self.cur_fn_name}__static_{v['name']}_{self.get_decl_id(v['id'])}"
                 init_node = v["inner"][0] if v.get("inner") else None
@@ -976,7 +1080,7 @@ class Converter:
                 "k": "for",
                 "init": init_stmt,
                 "cond": self.convert_expr(cond_node) if cond_node else None,
-                "step": self.convert_expr(step_node) if step_node else None,
+                "step": self.convert_expr(step_node, discard_val=True) if step_node else None,
                 "body": self.convert_stmt(body_node),
             }
         if kind == "BreakStmt":
@@ -991,7 +1095,7 @@ class Converter:
             tid = node.get("targetLabelDeclId", "")
             lbl = self.label_names.get(tid, tid)
             return {"k": "goto", "label": lbl}
-        return {"k": "expr", "e": self.convert_expr(node)}
+        return {"k": "expr", "e": self.convert_expr(node, discard_val=True)}
 
 
 def main() -> None:

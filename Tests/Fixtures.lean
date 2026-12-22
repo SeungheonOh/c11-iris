@@ -18,7 +18,7 @@ Provides 5 committed paired fixtures (with matching `.c` / `.json` files in
 All lowering checks are proved by **kernel reduction** (`rfl`) with no compiler-evaluated decision tactics.
 -/
 
-namespace C11.Frontend.Fixtures
+namespace Tests.Fixtures
 
 open C11 (CType IntType Qualifiers tInt tLong tChar tUChar)
 open C11 (Program Term Instr Block FunDef ScopeDef Config State ExecExpr
@@ -267,9 +267,9 @@ theorem pairAlloc_lowered_wf : ∃ P, lower pairAllocTU = .ok P ∧ ProgramWF P 
 
 #print axioms C11.Frontend.lower_ok_wf
 #print axioms C11.Frontend.initState_ok_of_programWF
-#print axioms C11.Frontend.Fixtures.lower_sumArray_ok
-#print axioms C11.Frontend.Fixtures.lower_pairAlloc_ok
-#print axioms C11.Frontend.Fixtures.pairAlloc_struct_size
-#print axioms C11.Frontend.Fixtures.sumArray_lowered_wf
+#print axioms Tests.Fixtures.lower_sumArray_ok
+#print axioms Tests.Fixtures.lower_pairAlloc_ok
+#print axioms Tests.Fixtures.pairAlloc_struct_size
+#print axioms Tests.Fixtures.sumArray_lowered_wf
 
-end C11.Frontend.Fixtures
+end Tests.Fixtures

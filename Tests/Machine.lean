@@ -1,7 +1,7 @@
 module
 
 public import C11.Machine
-public import C11.Tests.Memory
+public import Tests.Memory
 public import Iris.BI.WeakestPre
 public import Iris.ProgramLogic.Adequacy
 
@@ -19,7 +19,7 @@ Kernel-verified (standard axioms only) checks for:
    finitely many steps and therefore refutes `Iris.ProgramLogic.adequate NotStuck`.
 -/
 
-namespace C11.Tests
+namespace Tests.Machine
 
 open C11 (TagEnv CType IntType BinOp tInt)
 open C11
@@ -1054,4 +1054,4 @@ theorem if_freed_ptr_faults :
 #print axioms repr_byte_exposed_footprints
 #print axioms if_freed_ptr_faults
 
-end C11.Tests
+end Tests.Machine

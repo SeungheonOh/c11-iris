@@ -2,39 +2,31 @@ module
 
 public import C11.Iris.Rules
 public import C11.Iris.Adequacy
-public import C11.Frontend.Lower
-public import C11.Tests.Memory
+public import C11.Frontend.Macros
 
 @[expose] public section
 
 /-!
 # `c11-iris`: End-to-End C Examples with Formal Iris Proofs & UB Refutations
 
-Each example corresponds directly to the C source file in `examples/<name>.c`
-and its schema-2 JSON in `examples/<name>.raw.json`:
+Each example is loaded directly from `examples/<name>.c` through the real
+Clang ISO C11 frontend macro `#c11_load_c` (zero hand-written ASTs or CFGs):
 
-1. `abs_diff.c` (`absDiffTU`) — conditional branching and function call (`17`)
-2. `swap_ints.c` (`swapIntsTU`) — general separation-logic `swap` contract and caller (`3111`)
-3. `heap_pair.c` (`heapPairTU`) — nondeterministic `malloc`, struct member access, `free` (`-1` or `42`)
-4. `sum_array.c` (`sumArrayExTU`) — `for`-loop invariant via `wp_cfg_invariants` (`100`)
-5. `strict_alias_bug.c` (`strictAliasBugTU`) — `¬ adequate` refutation reaching `.fault .effectiveType`
-6. `unseq_race_bug.c` (`unseqRaceBugTU`) — `¬ adequate` refutation reaching `.fault .unsequenced`
+1. `abs_diff.c` (`absDiffProg`) — conditional branching and function call (`17`)
+2. `swap_ints.c` (`swapIntsProg`) — general separation-logic `swap` contract and caller (`3111`)
+3. `heap_pair.c` (`heapPairProg`) — nondeterministic `malloc`, struct member access, `free` (`-1` or `42`)
+4. `sum_array.c` (`sumArrayExProg`) — `for`-loop invariant via `wp_cfg_invariants` (`100`)
+5. `strict_alias_bug.c` (`strictAliasBugProg`) — `¬ adequate` refutation reaching `.fault .effectiveType`
+6. `unseq_race_bug.c` (`unseqRaceBugProg`) — `¬ adequate` refutation reaching `.fault .unsequenced`
 
-All lowering proofs reduce in the kernel by `rfl`, and every theorem uses only
-the standard Lean axioms `[propext, Classical.choice, Quot.sound]`.
+All theorems use only the standard Lean axioms `[propext, Classical.choice, Quot.sound]`.
 -/
 
-namespace C11.Examples
+namespace Examples.Basic
 
 open Iris Iris.BI Iris.ProgramLogic
-open C11 (CType IntType Qualifiers tInt tLong tUChar BinOp UnOp
-  Program FunDef ScopeDef Block Instr Term ExecExpr Val LoadedVal ObjVal
-  PtrVal SubobjDomain AllocId AllocMeta Life EffTypeState MemByte AllocMapF
-  Config State MemState Activation Frame StmtCont Target FaultReason
-  computeStructLayout stepList stepsTagged initState finish encodeInt
-  encodeInt_length decodeInt_encodeInt ext_get?_insert_self ext_get?_insert_ne)
-open C11.Frontend (RawTU RawTagDef RawField RawFun RawParam RawStmt RawExpr
-  lower lower_ok_wf ProgramWF)
+open C11 hiding qNone
+open C11.Frontend (lower lower_ok_wf ProgramWF)
 open C11.IrisLogic (C11S C11GS C11IrisGS c11_adequacy_C11S PointsTo WritablePointsTo
   Slice allocInfo lifePts effTypePts rawBytes validTypedAccess
   wp_val wp_step_det_pure wp_term_val wp_term_localAddr wp_term_unOp wp_term_binOp
@@ -52,6 +44,12 @@ def qNone : Qualifiers := {}
 abbrev pInt : CType := .ptr qNone (.int tInt)
 abbrev pPair : CType := .ptr qNone (.struct "Pair")
 abbrev arr4 : CType := .array (.int tInt) (some 4)
+
+private theorem qNone_eq : ({} : Qualifiers) = qNone := rfl
+private theorem tInt_eq :
+    ({ signedness := .signed, rank := .int, isPlainChar := false } : IntType) = tInt := rfl
+private theorem tLong_eq :
+    ({ signedness := .signed, rank := .long, isPlainChar := false } : IntType) = tLong := rfl
 
 def callMain (P : Program) : ExecExpr :=
   .resume (.expr Activation.empty (.callFn none [])) (.ofPtr (.funPtr "main")) []
@@ -77,341 +75,24 @@ theorem prim_of_mem {e e' : ExecExpr} {σ σ' : State}
   simpa using Language.Step.of_primStep hp (t₁ := []) (t₂ := [])
 
 -- =========================================================================
--- Example 1: abs_diff.c
+-- Compiled C Examples (Real Clang 23 ISO C11 Frontend via `#c11_load_c`)
 -- =========================================================================
 
-def absDiffTU : RawTU := {
-  schema := 2, target := "x86_64-linux-gnu", tags := [], globals := [],
-  funs := [
-    { id := 0, name := "abs_diff", retTy := .int tInt,
-      params := [{ declId := 1, name := "a", ty := .int tInt },
-                 { declId := 2, name := "b", ty := .int tInt }],
-      body? := some (.block 1 [
-        .ifStmt (.binOp .ge tInt (.load (.int tInt) (.varAddr 1)) (.load (.int tInt) (.varAddr 2)))
-          (.returnStmt (some (.binOp .sub tInt (.load (.int tInt) (.varAddr 1)) (.load (.int tInt) (.varAddr 2)))))
-          (some (.returnStmt (some (.binOp .sub tInt (.load (.int tInt) (.varAddr 2)) (.load (.int tInt) (.varAddr 1))))))
-      ]) },
-    { id := 1, name := "main", retTy := .int tInt, params := [],
-      body? := some (.block 2 [
-        .returnStmt (some (.call (.funRef "abs_diff") [.intLit tInt 10, .intLit tInt 27]))
-      ]) }
-  ]
-}
+#c11_load_c absDiffProg "examples/abs_diff.c"
+#c11_load_c swapIntsProg "examples/swap_ints.c"
+#c11_load_c heapPairProg "examples/heap_pair.c"
+#c11_load_c sumArrayExProg "examples/sum_array.c"
+#c11_load_c strictAliasBugProg "examples/strict_alias_bug.c"
+#c11_load_c unseqRaceBugProg "examples/unseq_race_bug.c"
 
--- =========================================================================
--- Example 2: swap_ints.c
--- =========================================================================
-
-def swapIntsTU : RawTU := {
-  schema := 2, target := "x86_64-linux-gnu", tags := [], globals := [],
-  funs := [
-    { id := 0, name := "swap", retTy := .void,
-      params := [{ declId := 1, name := "a", ty := pInt },
-                 { declId := 2, name := "b", ty := pInt }],
-      body? := some (.block 1 [
-        .decl 3 "tmp" (.int tInt) (some (.load (.int tInt) (.load pInt (.varAddr 1)))),
-        .expr (.store (.int tInt) (.load pInt (.varAddr 1)) (.load (.int tInt) (.load pInt (.varAddr 2)))),
-        .expr (.store (.int tInt) (.load pInt (.varAddr 2)) (.load (.int tInt) (.varAddr 3)))
-      ]) },
-    { id := 1, name := "main", retTy := .int tInt, params := [],
-      body? := some (.block 2 [
-        .decl 10 "x" (.int tInt) (some (.intLit tInt 11)),
-        .decl 11 "y" (.int tInt) (some (.intLit tInt 31)),
-        .expr (.call (.funRef "swap") [.varAddr 10, .varAddr 11]),
-        .returnStmt (some (.binOp .add tInt
-          (.binOp .mul tInt (.load (.int tInt) (.varAddr 10)) (.intLit tInt 100))
-          (.load (.int tInt) (.varAddr 11))))
-      ]) }
-  ]
-}
-
--- =========================================================================
--- Example 3: heap_pair.c
--- =========================================================================
-
-def heapPairTU : RawTU := {
-  schema := 2, target := "x86_64-linux-gnu",
-  tags := [{ id := 0, name := "Pair", isUnion := false,
-             fields := [{ name := "x", ty := .int tInt }, { name := "y", ty := .int tInt }] }],
-  globals := [],
-  funs := [{
-    id := 0, name := "main", retTy := .int tInt, params := [],
-    body? := some (.block 1 [
-      .decl 10 "p" pPair (some (.castPtr (.struct "Pair") (.malloc (some (.struct "Pair")) 8 8))),
-      .ifStmt (.ptrCmp .eq (.load pPair (.varAddr 10)) (.nullLit (.struct "Pair")))
-        (.returnStmt (some (.intLit tInt (-1)))) none,
-      .expr (.store (.int tInt) (.memberShift (.load pPair (.varAddr 10)) "Pair" "x") (.intLit tInt 17)),
-      .expr (.store (.int tInt) (.memberShift (.load pPair (.varAddr 10)) "Pair" "y") (.intLit tInt 25)),
-      .decl 11 "sum" (.int tInt) (some (.binOp .add tInt
-        (.load (.int tInt) (.memberShift (.load pPair (.varAddr 10)) "Pair" "x"))
-        (.load (.int tInt) (.memberShift (.load pPair (.varAddr 10)) "Pair" "y")))),
-      .expr (.free (.load pPair (.varAddr 10))),
-      .returnStmt (some (.load (.int tInt) (.varAddr 11)))
-    ])
-  }]
-}
-
--- =========================================================================
--- Example 4: sum_array.c
--- =========================================================================
-
-def sumArrayExTU : RawTU := {
-  schema := 2, target := "x86_64-linux-gnu", tags := [], globals := [],
-  funs := [
-    { id := 0, name := "sum_array", retTy := .int tInt, params := [],
-      body? := some (.block 1 [
-        .decl 10 "a" arr4 none,
-        .expr (.store (.int tInt) (.arrayShift (.arrayDecay (.varAddr 10)) (.intLit tInt 0)) (.intLit tInt 10)),
-        .expr (.store (.int tInt) (.arrayShift (.arrayDecay (.varAddr 10)) (.intLit tInt 1)) (.intLit tInt 20)),
-        .expr (.store (.int tInt) (.arrayShift (.arrayDecay (.varAddr 10)) (.intLit tInt 2)) (.intLit tInt 30)),
-        .expr (.store (.int tInt) (.arrayShift (.arrayDecay (.varAddr 10)) (.intLit tInt 3)) (.intLit tInt 40)),
-        .decl 11 "total" (.int tInt) (some (.intLit tInt 0)),
-        .forStmt
-          (some (.decl 12 "i" (.int tInt) (some (.intLit tInt 0))))
-          (some (.binOp .lt tInt (.load (.int tInt) (.varAddr 12)) (.intLit tInt 4)))
-          (some (.store (.int tInt) (.varAddr 12) (.binOp .add tInt (.load (.int tInt) (.varAddr 12)) (.intLit tInt 1))))
-          (.block 2 [
-            .expr (.store (.int tInt) (.varAddr 11) (.binOp .add tInt
-              (.load (.int tInt) (.varAddr 11))
-              (.load (.int tInt) (.arrayShift (.arrayDecay (.varAddr 10)) (.load (.int tInt) (.varAddr 12))))))
-          ]),
-        .returnStmt (some (.load (.int tInt) (.varAddr 11)))
-      ]) },
-    { id := 1, name := "main", retTy := .int tInt, params := [],
-      body? := some (.block 3 [
-        .returnStmt (some (.call (.funRef "sum_array") []))
-      ]) }
-  ]
-}
-
--- =========================================================================
--- Example 5: strict_alias_bug.c
--- =========================================================================
-
-def strictAliasBugTU : RawTU := {
-  schema := 2, target := "x86_64-linux-gnu", tags := [], globals := [],
-  funs := [{
-    id := 0, name := "main", retTy := .int tInt, params := [],
-    body? := some (.block 1 [
-      .decl 10 "x" (.int tLong) (some (.intLit tLong 42)),
-      .decl 11 "p" pInt (some (.castPtr (.int tInt) (.varAddr 10))),
-      .returnStmt (some (.load (.int tInt) (.load pInt (.varAddr 11))))
-    ])
-  }]
-}
-
--- =========================================================================
--- Example 6: unseq_race_bug.c
--- =========================================================================
-
-def unseqRaceBugTU : RawTU := {
-  schema := 2, target := "x86_64-linux-gnu", tags := [], globals := [],
-  funs := [{
-    id := 0, name := "main", retTy := .int tInt, params := [],
-    body? := some (.block 1 [
-      .decl 10 "x" (.int tInt) (some (.intLit tInt 1)),
-      .returnStmt (some (.binOp .add tInt
-        (.store (.int tInt) (.varAddr 10) (.intLit tInt 2))
-        (.load (.int tInt) (.varAddr 10))))
-    ])
-  }]
-}
-
--- =========================================================================
--- Lowering Proofs & Concrete Programs
--- =========================================================================
-
-def pairTagEnv : C11.TagEnv :=
-  [("Pair", C11.TagDef.structDef [⟨"x", .int tInt, 0, false⟩, ⟨"y", .int tInt, 4, false⟩] none 8 4)]
-
--- Lowering soundness for all 6 examples
-theorem lower_absDiff_ok : (lower absDiffTU).isOk = true := rfl
-theorem lower_swapInts_ok : (lower swapIntsTU).isOk = true := rfl
-theorem lower_sumArrayEx_ok : (lower sumArrayExTU).isOk = true := rfl
-theorem lower_strictAliasBug_ok : (lower strictAliasBugTU).isOk = true := rfl
-theorem lower_unseqRaceBug_ok : (lower unseqRaceBugTU).isOk = true := rfl
-
--- Concrete lowered programs (explicit constructors for instant kernel reduction)
-def absDiffFun : FunDef := {
-  name := "abs_diff", retTy := .int tInt, params := [(1, .int tInt), (2, .int tInt)], entry := 3,
-  scopes := [{ id := 1, decls := [], constDecls := [] }], constParams := [],
-  blocks := [
-    { scopes := [], instr := .ret none },
-    { scopes := [1], instr := .ret (some (.binOp .sub tInt (.load (.int tInt) (.localAddr 1)) (.load (.int tInt) (.localAddr 2)))) },
-    { scopes := [1], instr := .ret (some (.binOp .sub tInt (.load (.int tInt) (.localAddr 2)) (.load (.int tInt) (.localAddr 1)))) },
-    { scopes := [1], instr := .branch (.binOp .ge tInt (.load (.int tInt) (.localAddr 1)) (.load (.int tInt) (.localAddr 2))) 1 2 }
-  ]
-}
-def absDiffMainFun : FunDef := {
-  name := "main", retTy := .int tInt, params := [], entry := 1,
-  scopes := [{ id := 2, decls := [], constDecls := [] }], constParams := [],
-  blocks := [
-    { scopes := [], instr := .ret (some (.val (.ofInt tInt 0))) },
-    { scopes := [2], instr := .ret (some (.call (.val (.ofPtr (.funPtr "abs_diff")))
-        [.val (.ofInt tInt 10), .val (.ofInt tInt 27)] none)) }
-  ]
-}
-def absDiffProg : Program := { tagEnv := [], globals := [], funs := [absDiffFun, absDiffMainFun] }
-
-def swapFun : FunDef := {
-  name := "swap", retTy := .void, params := [(1, pInt), (2, pInt)], entry := 3,
-  scopes := [{ id := 1, decls := [(3, .int tInt)], constDecls := [] }], constParams := [],
-  blocks := [
-    { scopes := [], instr := .ret none },
-    { scopes := [1], instr := .eval (.store (.int tInt) (.load pInt (.localAddr 2)) (.load (.int tInt) (.localAddr 3))) 0 },
-    { scopes := [1], instr := .eval (.store (.int tInt) (.load pInt (.localAddr 1)) (.load (.int tInt) (.load pInt (.localAddr 2)))) 1 },
-    { scopes := [1], instr := .init 3 (.load (.int tInt) (.load pInt (.localAddr 1))) 2 }
-  ]
-}
-def swapMainFun : FunDef := {
-  name := "main", retTy := .int tInt, params := [], entry := 4,
-  scopes := [{ id := 2, decls := [(10, .int tInt), (11, .int tInt)], constDecls := [] }], constParams := [],
-  blocks := [
-    { scopes := [], instr := .ret (some (.val (.ofInt tInt 0))) },
-    { scopes := [2], instr := .ret (some (.binOp .add tInt
-        (.binOp .mul tInt (.load (.int tInt) (.localAddr 10)) (.val (.ofInt tInt 100)))
-        (.load (.int tInt) (.localAddr 11)))) },
-    { scopes := [2], instr := .eval (.call (.val (.ofPtr (.funPtr "swap"))) [.localAddr 10, .localAddr 11] none) 1 },
-    { scopes := [2], instr := .init 11 (.val (.ofInt tInt 31)) 2 },
-    { scopes := [2], instr := .init 10 (.val (.ofInt tInt 11)) 3 }
-  ]
-}
-def swapIntsProg : Program := { tagEnv := [], globals := [], funs := [swapFun, swapMainFun] }
-
-def heapPairMainFun : FunDef := {
-  name := "main", retTy := .int tInt, params := [], entry := 8,
-  scopes := [{ id := 1, decls := [(10, pPair), (11, .int tInt)], constDecls := [] }], constParams := [],
-  blocks := [
-    { scopes := [], instr := .ret (some (.val (.ofInt tInt 0))) },
-    { scopes := [1], instr := .ret (some (.load (.int tInt) (.localAddr 11))) },
-    { scopes := [1], instr := .eval (.free (.load pPair (.localAddr 10))) 1 },
-    { scopes := [1], instr := .init 11 (.binOp .add tInt
-        (.load (.int tInt) (.memberShift (.load pPair (.localAddr 10)) "Pair" "x"))
-        (.load (.int tInt) (.memberShift (.load pPair (.localAddr 10)) "Pair" "y"))) 2 },
-    { scopes := [1], instr := .eval (.store (.int tInt) (.memberShift (.load pPair (.localAddr 10)) "Pair" "y") (.val (.ofInt tInt 25))) 3 },
-    { scopes := [1], instr := .eval (.store (.int tInt) (.memberShift (.load pPair (.localAddr 10)) "Pair" "x") (.val (.ofInt tInt 17))) 4 },
-    { scopes := [1], instr := .ret (some (.val (.ofInt tInt (-1)))) },
-    { scopes := [1], instr := .branch (.ptrCmp .eq (.load pPair (.localAddr 10)) (.val (.ofPtr .null))) 6 5 },
-    { scopes := [1], instr := .init 10 (.convPtr (.struct "Pair") (.malloc (some (.struct "Pair")) 8 8)) 7 }
-  ]
-}
-def heapPairProg : Program := { tagEnv := pairTagEnv, globals := [], funs := [heapPairMainFun] }
-
-def sumArrayExFun : FunDef := {
-  name := "sum_array", retTy := .int tInt, params := [], entry := 10,
-  scopes := [
-    { id := 1, decls := [(10, arr4), (11, .int tInt)], constDecls := [] },
-    { id := 3, decls := [(12, .int tInt)], constDecls := [] },
-    { id := 2, decls := [], constDecls := [] }
-  ],
-  constParams := [],
-  blocks := [
-    { scopes := [], instr := .ret none },
-    { scopes := [1], instr := .ret (some (.load (.int tInt) (.localAddr 11))) },
-    { scopes := [1, 3], instr := .branch (.binOp .lt tInt (.load (.int tInt) (.localAddr 12)) (.val (.ofInt tInt 4))) 5 1 },
-    { scopes := [1, 3], instr := .init 12 (.val (.ofInt tInt 0)) 2 },
-    { scopes := [1, 3], instr := .eval (.store (.int tInt) (.localAddr 12) (.binOp .add tInt (.load (.int tInt) (.localAddr 12)) (.val (.ofInt tInt 1)))) 2 },
-    { scopes := [1, 3, 2], instr := .eval (.store (.int tInt) (.localAddr 11) (.binOp .add tInt
-        (.load (.int tInt) (.localAddr 11))
-        (.load (.int tInt) (.arrayShift (.arrayDecay (.localAddr 10)) (.load (.int tInt) (.localAddr 12)))))) 4 },
-    { scopes := [1], instr := .init 11 (.val (.ofInt tInt 0)) 3 },
-    { scopes := [1], instr := .eval (.store (.int tInt) (.arrayShift (.arrayDecay (.localAddr 10)) (.val (.ofInt tInt 3))) (.val (.ofInt tInt 40))) 6 },
-    { scopes := [1], instr := .eval (.store (.int tInt) (.arrayShift (.arrayDecay (.localAddr 10)) (.val (.ofInt tInt 2))) (.val (.ofInt tInt 30))) 7 },
-    { scopes := [1], instr := .eval (.store (.int tInt) (.arrayShift (.arrayDecay (.localAddr 10)) (.val (.ofInt tInt 1))) (.val (.ofInt tInt 20))) 8 },
-    { scopes := [1], instr := .eval (.store (.int tInt) (.arrayShift (.arrayDecay (.localAddr 10)) (.val (.ofInt tInt 0))) (.val (.ofInt tInt 10))) 9 }
-  ]
-}
-def sumArrayExMainFun : FunDef := {
-  name := "main", retTy := .int tInt, params := [], entry := 1,
-  scopes := [{ id := 3, decls := [], constDecls := [] }], constParams := [],
-  blocks := [
-    { scopes := [], instr := .ret (some (.val (.ofInt tInt 0))) },
-    { scopes := [3], instr := .ret (some (.call (.val (.ofPtr (.funPtr "sum_array"))) [] none)) }
-  ]
-}
-def sumArrayExProg : Program := { tagEnv := [], globals := [], funs := [sumArrayExFun, sumArrayExMainFun] }
-
-def strictAliasBugProg : Program := {
-  tagEnv := [], globals := [],
-  funs := [{
-    name := "main", retTy := .int tInt, params := [], entry := 3,
-    scopes := [{ id := 1, decls := [(10, .int tLong), (11, pInt)], constDecls := [] }],
-    constParams := [],
-    blocks := [
-      { scopes := [], instr := .ret (some (.val (.ofInt tInt 0))) },
-      { scopes := [1], instr := .ret (some (.load (.int tInt) (.load pInt (.localAddr 11)))) },
-      { scopes := [1], instr := .init 11 (.convPtr (.int tInt) (.localAddr 10)) 1 },
-      { scopes := [1], instr := .init 10 (.val (.ofInt tLong 42)) 2 }
-    ]
-  }]
-}
-
-def unseqRaceBugProg : Program := {
-  tagEnv := [], globals := [],
-  funs := [{
-    name := "main", retTy := .int tInt, params := [], entry := 2,
-    scopes := [{ id := 1, decls := [(10, .int tInt)], constDecls := [] }],
-    constParams := [],
-    blocks := [
-      { scopes := [], instr := .ret (some (.val (.ofInt tInt 0))) },
-      { scopes := [1], instr := .ret (some (.binOp .add tInt
-          (.store (.int tInt) (.localAddr 10) (.val (.ofInt tInt 2)))
-          (.load (.int tInt) (.localAddr 10)))) },
-      { scopes := [1], instr := .init 10 (.val (.ofInt tInt 1)) 1 }
-    ]
-  }]
-}
-
-theorem lower_absDiff_eq : lower absDiffTU = .ok absDiffProg := rfl
-theorem lower_swapInts_eq : lower swapIntsTU = .ok swapIntsProg := rfl
-theorem lower_heapPair_eq : lower heapPairTU = .ok heapPairProg := by
-  have ht : C11.Frontend.checkTags heapPairTU.tags = .ok pairTagEnv := by
-    simp [C11.Frontend.checkTags, C11.Frontend.checkTagsAux, heapPairTU, pairTagEnv,
-      C11.Frontend.checkFieldDeps, C11.Frontend.checkFieldList, C11.Frontend.checkValTagDeps,
-      C11.Frontend.directValTagDeps, C11.Frontend.allUniqueStrings,
-      C11.computeStructLayoutQ, C11.computeStructLayoutQ.go, C11.lookupTag,
-      C11.sizeof, C11.alignof, C11.sizeofInt, C11.alignofInt, C11.alignUp, tInt]
-  have hIR : C11.inRange tInt (-1 : Int) = true := by decide
-  have hIR17 : C11.inRange tInt (17 : Int) = true := by decide
-  have hIR25 : C11.inRange tInt (25 : Int) = true := by decide
-  have hSzP : C11.sizeof pairTagEnv (.struct "Pair") = 8 := by decide
-  have hAlP : C11.alignof pairTagEnv (.struct "Pair") = 4 := by decide
-  have hSzI : C11.sizeof pairTagEnv (.int tInt) = 4 := by decide
-  have hSzPP : C11.sizeof pairTagEnv pPair = 8 := by decide
-  have hFldX : C11.lookupField pairTagEnv "Pair" "x" = some (0, .int tInt) := by decide
-  have hFldY : C11.lookupField pairTagEnv "Pair" "y" = some (4, .int tInt) := by decide
-  have hwfB : C11.Frontend.programWFBool { tagEnv := pairTagEnv, globals := [], funs := [heapPairMainFun] } = true := by
-    simp [C11.Frontend.programWFBool, C11.Frontend.funDefWFBool, C11.Frontend.globalWFBool,
-      C11.Frontend.instrTargetsOK, C11.Frontend.blockScopesOK, C11.Frontend.allUniqueStrings,
-      heapPairMainFun, hSzI, hSzPP]
-  simp only [C11.Frontend.lower, show heapPairTU.schema = 2 from rfl,
-    show heapPairTU.target = "x86_64-linux-gnu" from rfl, ht,
-    show heapPairTU.globals = [] from rfl, show heapPairTU.funs.map (·.name) = ["main"] from rfl,
-    List.mapM_nil, List.map_nil]
-  simp [heapPairTU, heapPairProg, heapPairMainFun, hIR, hIR17, hIR25,
-    hSzP, hAlP, hSzI, hSzPP, hFldX, hFldY, hwfB,
-    C11.Frontend.lowerFun, C11.Frontend.allUniqueNats, C11.Frontend.checkParamTypes,
-    C11.Frontend.collectLabels, C11.Frontend.collectLabels.collectLabelsList,
-    C11.Frontend.allocLabels, C11.Frontend.maxScopeId, C11.Frontend.maxScopeId.maxScopeIdList,
-    C11.Frontend.lowerStmtToCfg, C11.Frontend.lowerStmtToCfg.lowerStmtSeq,
-    C11.Frontend.lowerExpr, C11.Frontend.lowerExpr.lowerExprList,
-    C11.Frontend.asDecl?, C11.Frontend.checkObjectType, C11.Frontend.ensureScope,
-    C11.Frontend.addScopeDecl, C11.Frontend.allocPlaceholder, C11.Frontend.setBlock,
-    C11.Frontend.isKnownDecl, C11.Frontend.programWFBool, C11.Frontend.funDefWFBool,
-    C11.Frontend.instrTargetsOK, C11.Frontend.blockScopesOK, C11.Frontend.allUniqueStrings,
-    bind, Except.bind, Pure.pure, Except.pure]
-theorem lower_heapPair_ok : (lower heapPairTU).isOk = true := by
-  rw [lower_heapPair_eq]; rfl
-theorem lower_sumArrayEx_eq : lower sumArrayExTU = .ok sumArrayExProg := rfl
-theorem lower_strictAliasBug_eq : lower strictAliasBugTU = .ok strictAliasBugProg := rfl
-theorem lower_unseqRaceBug_eq : lower unseqRaceBugTU = .ok unseqRaceBugProg := rfl
-
-theorem absDiffProg_wf : ProgramWF absDiffProg := lower_ok_wf lower_absDiff_eq
-theorem swapIntsProg_wf : ProgramWF swapIntsProg := lower_ok_wf lower_swapInts_eq
-theorem heapPairProg_wf : ProgramWF heapPairProg := lower_ok_wf lower_heapPair_eq
-theorem sumArrayExProg_wf : ProgramWF sumArrayExProg := lower_ok_wf lower_sumArrayEx_eq
-theorem strictAliasBugProg_wf : ProgramWF strictAliasBugProg := lower_ok_wf lower_strictAliasBug_eq
-theorem unseqRaceBugProg_wf : ProgramWF unseqRaceBugProg := lower_ok_wf lower_unseqRaceBug_eq
+abbrev pairTagEnv : C11.TagEnv := heapPairProg.tagEnv
+abbrev absDiffFun : FunDef := absDiffProg_fn_abs_diff
+abbrev absDiffMainFun : FunDef := absDiffProg_fn_main
+abbrev swapFun : FunDef := swapIntsProg_fn_swap
+abbrev swapMainFun : FunDef := swapIntsProg_fn_main
+abbrev heapPairMainFun : FunDef := heapPairProg_fn_main
+abbrev sumArrayExFun : FunDef := sumArrayExProg_fn_sum_array
+abbrev sumArrayExMainFun : FunDef := sumArrayExProg_fn_main
 
 -- =========================================================================
 -- Proof 5: strict_alias_bug.c -> ¬ adequate (.fault .effectiveType)
@@ -533,7 +214,7 @@ theorem strict_alias_bug_not_adequate :
     simp [amP, hCW2, hm4]
   have hReadP : C11.readBytesFromHeap m4.heap (.stack 2) 0 8 = some bsP := by
     rw [hm4]; dsimp only
-    have h := C11.Tests.readBytesFromHeap_writeBytesToHeap (h := m3.heap) (aid := .stack 2) (start := 0) (bs := bsP)
+    have h := C11.readBytesFromHeap_writeBytesToHeap (h := m3.heap) (aid := .stack 2) (start := 0) (bs := bsP)
     rwa [show bsP.length = 8 from C11.encodePtr_length pX] at h
   have hldP : C11.loadObj [] true m4 pP pInt = .ok (.specified (.ptr pX)) := by
     have hok : C11.resolveEffSubobj [] pInt [] 0 pInt = true := by decide
@@ -553,29 +234,31 @@ theorem strict_alias_bug_not_adequate :
     simp only [C11.loadObj, hreq4_1, hResL, C11.accessPathOf, hSzI, hAlI, pX, bind, Except.bind]
     simp [amX, hCR]
   let a0 : Activation := { fn := some 0, scopes := [], params := [] }
-  let a1 : Activation := { fn := some 0, scopes := [⟨1, [(11, .stack 2), (10, .stack 1)]⟩], params := [] }
+  let a1 : Activation := { fn := some 0, scopes := [⟨1, [(2, .stack 2), (1, .stack 1)]⟩], params := [] }
   let kCall := Frame.call Activation.empty
   let e0 := callMain P0
   let e1 := ExecExpr.bindParams 0 [] [] 3 [kCall] []
   let e2 := ExecExpr.transfer a0 (.block 3) [kCall]
-  let e3 := ExecExpr.enterScope a0 1 [(10, .int tLong), (11, pInt)] [] (.block 3) [kCall] []
-  let e4 := ExecExpr.enterScope a0 1 [(11, pInt)] [(10, .stack 1)] (.block 3) [kCall] []
-  let e5 := ExecExpr.enterScope a0 1 [] [(11, .stack 2), (10, .stack 1)] (.block 3) [kCall] []
+  let e3 := ExecExpr.enterScope a0 1 [(1, .int tLong), (2, pInt)] [] (.block 3) [kCall] []
+  let e4 := ExecExpr.enterScope a0 1 [(2, pInt)] [(1, .stack 1)] (.block 3) [kCall] []
+  let e5 := ExecExpr.enterScope a0 1 [] [(2, .stack 2), (1, .stack 1)] (.block 3) [kCall] []
   let e6 := ExecExpr.transfer a1 (.block 3) [kCall]
   let e7 := ExecExpr.stmt a1 3 [kCall]
-  let e8 := ExecExpr.expr a1 (.val (.ofInt tLong 42)) [.stmt a1 (.initDecl 10 2), kCall]
-  let e9 := ExecExpr.resume (.stmt a1 (.initDecl 10 2)) (.ofInt tLong 42) [kCall]
+  let e8 := ExecExpr.expr a1 (.convInt tLong (.val (.ofInt tInt 42))) [.stmt a1 (.initDecl 1 2), kCall]
+  let e8a := ExecExpr.expr a1 (.val (.ofInt tInt 42)) [.expr a1 (.convInt tLong), .stmt a1 (.initDecl 1 2), kCall]
+  let e8b := ExecExpr.resume (.expr a1 (.convInt tLong)) (.ofInt tInt 42) [.stmt a1 (.initDecl 1 2), kCall]
+  let e9 := ExecExpr.resume (.stmt a1 (.initDecl 1 2)) (.ofInt tLong 42) [kCall]
   let e10 := ExecExpr.transfer a1 (.block 2) [kCall]
   let e11 := ExecExpr.stmt a1 2 [kCall]
-  let e12 := ExecExpr.expr a1 (.convPtr (.int tInt) (.localAddr 10)) [.stmt a1 (.initDecl 11 1), kCall]
-  let e13 := ExecExpr.expr a1 (.localAddr 10) [.expr a1 (.convPtr (.int tInt)), .stmt a1 (.initDecl 11 1), kCall]
-  let e14 := ExecExpr.resume (.expr a1 (.convPtr (.int tInt))) (.ofPtr pX) [.stmt a1 (.initDecl 11 1), kCall]
-  let e15 := ExecExpr.resume (.stmt a1 (.initDecl 11 1)) (.ofPtr pX) [kCall]
+  let e12 := ExecExpr.expr a1 (.convPtr (.int tInt) (.localAddr 1)) [.stmt a1 (.initDecl 2 1), kCall]
+  let e13 := ExecExpr.expr a1 (.localAddr 1) [.expr a1 (.convPtr (.int tInt)), .stmt a1 (.initDecl 2 1), kCall]
+  let e14 := ExecExpr.resume (.expr a1 (.convPtr (.int tInt))) (.ofPtr pX) [.stmt a1 (.initDecl 2 1), kCall]
+  let e15 := ExecExpr.resume (.stmt a1 (.initDecl 2 1)) (.ofPtr pX) [kCall]
   let e16 := ExecExpr.transfer a1 (.block 1) [kCall]
   let e17 := ExecExpr.stmt a1 1 [kCall]
-  let e18 := ExecExpr.expr a1 (.load (.int tInt) (.load pInt (.localAddr 11))) [.stmt a1 .ret, kCall]
-  let e19 := ExecExpr.expr a1 (.load pInt (.localAddr 11)) [.expr a1 (.load (.int tInt)), .stmt a1 .ret, kCall]
-  let e20 := ExecExpr.expr a1 (.localAddr 11) [.expr a1 (.load pInt), .expr a1 (.load (.int tInt)), .stmt a1 .ret, kCall]
+  let e18 := ExecExpr.expr a1 (.load (.int tInt) (.load pInt (.localAddr 2))) [.stmt a1 .ret, kCall]
+  let e19 := ExecExpr.expr a1 (.load pInt (.localAddr 2)) [.expr a1 (.load (.int tInt)), .stmt a1 .ret, kCall]
+  let e20 := ExecExpr.expr a1 (.localAddr 2) [.expr a1 (.load pInt), .expr a1 (.load (.int tInt)), .stmt a1 .ret, kCall]
   let e21 := ExecExpr.resume (.expr a1 (.load pInt)) (.ofPtr pP) [.expr a1 (.load (.int tInt)), .stmt a1 .ret, kCall]
   let e22 := ExecExpr.resume (.expr a1 (.load (.int tInt))) (.ofPtr pX) [.stmt a1 .ret, kCall]
   have s1 : (e1, σ0') ∈ stepList e0 σ0' := by
@@ -585,7 +268,7 @@ theorem strict_alias_bug_not_adequate :
   have s2 : (e2, σ0') ∈ stepList e1 σ0' := by simp [e1, e2, a0, stepList, stepsTagged, C11.Effect.empty]
   have s3 : (e3, σ0') ∈ stepList e2 σ0' := by
     simp [e2, e3, a0, σ0', P0, strictAliasBugProg, stepList, stepsTagged, Activation.scopePath,
-      C11.commonPrefixLen, C11.lookupFunById, C11.lookupScopeDef, C11.Effect.empty]
+      C11.commonPrefixLen, C11.lookupFunById, C11.lookupScopeDef, C11.Effect.empty, tInt_eq, tLong_eq, qNone_eq]
   have s4 : (e4, σ1) ∈ stepList e3 σ0' := by
     simp [e3, e4, a0, σ0', σ1, P0, strictAliasBugProg, stepList, stepsTagged, hcs1, C11.Effect.empty]
   have s5 : (e5, σ2) ∈ stepList e4 σ1 := by
@@ -593,15 +276,20 @@ theorem strict_alias_bug_not_adequate :
   have s6 : (e6, σ2) ∈ stepList e5 σ2 := by simp [e5, e6, a0, a1, stepList, stepsTagged, C11.Effect.empty]
   have s7 : (e7, σ2) ∈ stepList e6 σ2 := by
     simp [e6, e7, a1, σ2, P0, strictAliasBugProg, stepList, stepsTagged, Activation.scopePath,
-      C11.commonPrefixLen, C11.lookupFunById, C11.Effect.empty]
+      C11.commonPrefixLen, C11.lookupFunById, C11.Effect.empty, tInt_eq, tLong_eq, qNone_eq]
   have s8 : (e8, σ2) ∈ stepList e7 σ2 := by
-    simp [e7, e8, a1, σ2, P0, strictAliasBugProg, stepList, stepsTagged, C11.lookupFunById, C11.Effect.empty]
-  have s9 : (e9, σ2) ∈ stepList e8 σ2 := by simp [e8, e9, stepList, stepsTagged, finish, C11.Effect.empty]
+    simp [e7, e8, a1, σ2, P0, strictAliasBugProg, stepList, stepsTagged, C11.lookupFunById, C11.Effect.empty, tInt_eq, tLong_eq, qNone_eq]
+  have s8a : (e8a, σ2) ∈ stepList e8 σ2 := by simp [e8, e8a, stepList, stepsTagged, C11.Effect.empty]
+  have s8b : (e8b, σ2) ∈ stepList e8a σ2 := by simp [e8a, e8b, stepList, stepsTagged, finish, C11.Effect.empty]
+  have s9 : (e9, σ2) ∈ stepList e8b σ2 := by
+    simp [e8b, e9, stepList, stepsTagged, C11.stepResumeExpr, C11.valAsInt?, Val.ofInt, finish,
+      show (tLong.rank = .bool) = false by decide,
+      show C11.convInt tLong 42 = 42 by decide, C11.Effect.empty]
   have s10 : (e10, σ3) ∈ stepList e9 σ2 := by
     have hst1' : C11.storeObj [] cfg.strictAliasing m2 pX (.int tLong) (.specified (.int tLong 42)) true = .ok m3 := by
       rw [hstrict]; exact hst1
     simp only [e9, e10, stepList, stepsTagged, C11.stepResumeStmt, σ2, σ3]
-    change (e10, σ3) ∈ List.map Prod.snd ((match C11.lookupDeclType P0.funs[0] 10 with
+    change (e10, σ3) ∈ List.map Prod.snd ((match C11.lookupDeclType P0.funs[0] 1 with
       | some ty =>
         let p := C11.initialDeclaredPtr (.stack 1) ty
         let eff := C11.accessWriteEffect P0.tagEnv p ty
@@ -609,14 +297,14 @@ theorem strict_alias_bug_not_adequate :
         | .ok mem' => [(eff, .transfer a1 (.block 2) [kCall], { σ2 with mem := mem' })]
         | .error f => [(eff, .fault f, σ2)]
       | none => [(.empty, .fault .malformedCore, σ2)]) : List (C11.Effect × ExecExpr × State))
-    rw [show C11.lookupDeclType P0.funs[0] 10 = some (.int tLong) from rfl]; dsimp only
+    rw [show C11.lookupDeclType P0.funs[0] 1 = some (.int tLong) from rfl]; dsimp only
     rw [show P0.tagEnv = [] from rfl, show C11.initialDeclaredPtr (.stack 1) (.int tLong) = pX from rfl, hst1']
     exact List.mem_map_of_mem (List.mem_singleton_self _)
   have s11 : (e11, σ3) ∈ stepList e10 σ3 := by
     simp [e10, e11, a1, σ3, P0, strictAliasBugProg, stepList, stepsTagged, Activation.scopePath,
-      C11.commonPrefixLen, C11.lookupFunById, C11.Effect.empty]
+      C11.commonPrefixLen, C11.lookupFunById, C11.Effect.empty, tInt_eq, tLong_eq, qNone_eq]
   have s12 : (e12, σ3) ∈ stepList e11 σ3 := by
-    simp [e11, e12, a1, σ3, P0, strictAliasBugProg, stepList, stepsTagged, C11.lookupFunById, C11.Effect.empty]
+    simp [e11, e12, a1, σ3, P0, strictAliasBugProg, stepList, stepsTagged, C11.lookupFunById, C11.Effect.empty, tInt_eq, tLong_eq, qNone_eq]
   have s13 : (e13, σ3) ∈ stepList e12 σ3 := by simp [e12, e13, stepList, stepsTagged, C11.Effect.empty]
   have s14 : (e14, σ3) ∈ stepList e13 σ3 := by
     simp [e13, e14, a1, σ3, P0, strictAliasBugProg, stepList, stepsTagged, C11.lookupFunById,
@@ -628,7 +316,7 @@ theorem strict_alias_bug_not_adequate :
     have hst2' : C11.storeObj [] cfg.strictAliasing m3 pP pInt (.specified (.ptr pX)) true = .ok m4 := by
       rw [hstrict]; exact hst2
     simp only [e15, e16, stepList, stepsTagged, C11.stepResumeStmt, σ3, σ4]
-    change (e16, σ4) ∈ List.map Prod.snd ((match C11.lookupDeclType P0.funs[0] 11 with
+    change (e16, σ4) ∈ List.map Prod.snd ((match C11.lookupDeclType P0.funs[0] 2 with
       | some ty =>
         let p := C11.initialDeclaredPtr (.stack 2) ty
         let eff := C11.accessWriteEffect P0.tagEnv p ty
@@ -636,14 +324,14 @@ theorem strict_alias_bug_not_adequate :
         | .ok mem' => [(eff, .transfer a1 (.block 1) [kCall], { σ3 with mem := mem' })]
         | .error f => [(eff, .fault f, σ3)]
       | none => [(.empty, .fault .malformedCore, σ3)]) : List (C11.Effect × ExecExpr × State))
-    rw [show C11.lookupDeclType P0.funs[0] 11 = some pInt from rfl]; dsimp only
+    rw [show C11.lookupDeclType P0.funs[0] 2 = some pInt from rfl]; dsimp only
     rw [show P0.tagEnv = [] from rfl, show C11.initialDeclaredPtr (.stack 2) pInt = pP from rfl, hst2']
     exact List.mem_map_of_mem (List.mem_singleton_self _)
   have s17 : (e17, σ4) ∈ stepList e16 σ4 := by
     simp [e16, e17, a1, σ4, P0, strictAliasBugProg, stepList, stepsTagged, Activation.scopePath,
-      C11.commonPrefixLen, C11.lookupFunById, C11.Effect.empty]
+      C11.commonPrefixLen, C11.lookupFunById, C11.Effect.empty, tInt_eq, tLong_eq, qNone_eq]
   have s18 : (e18, σ4) ∈ stepList e17 σ4 := by
-    simp [e17, e18, a1, σ4, P0, strictAliasBugProg, stepList, stepsTagged, C11.lookupFunById, C11.Effect.empty]
+    simp [e17, e18, a1, σ4, P0, strictAliasBugProg, stepList, stepsTagged, C11.lookupFunById, C11.Effect.empty, tInt_eq, tLong_eq, qNone_eq]
   have s19 : (e19, σ4) ∈ stepList e18 σ4 := by simp [e18, e19, stepList, stepsTagged, C11.Effect.empty]
   have s20 : (e20, σ4) ∈ stepList e19 σ4 := by simp [e19, e20, stepList, stepsTagged, C11.Effect.empty]
   have s21 : (e21, σ4) ∈ stepList e20 σ4 := by
@@ -655,10 +343,10 @@ theorem strict_alias_bug_not_adequate :
   have s23 : (.fault .effectiveType, σ4) ∈ stepList e22 σ4 := by
     simp [e22, σ4, P0, strictAliasBugProg, stepList, stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr,
       hstrict, hldBad, C11.Effect.empty]
-  exact not_adequate_of_nsteps_fault (n := 23) (σf := σ4) <|
+  exact not_adequate_of_nsteps_fault (n := 25) (σf := σ4) <|
     .cons (prim_of_mem s1) <| .cons (prim_of_mem s2) <| .cons (prim_of_mem s3) <|
     .cons (prim_of_mem s4) <| .cons (prim_of_mem s5) <| .cons (prim_of_mem s6) <|
-    .cons (prim_of_mem s7) <| .cons (prim_of_mem s8) <| .cons (prim_of_mem s9) <|
+    .cons (prim_of_mem s7) <| .cons (prim_of_mem s8) <| .cons (prim_of_mem s8a) <| .cons (prim_of_mem s8b) <| .cons (prim_of_mem s9) <|
     .cons (prim_of_mem s10) <| .cons (prim_of_mem s11) <| .cons (prim_of_mem s12) <|
     .cons (prim_of_mem s13) <| .cons (prim_of_mem s14) <| .cons (prim_of_mem s15) <|
     .cons (prim_of_mem s16) <| .cons (prim_of_mem s17) <| .cons (prim_of_mem s18) <|
@@ -718,7 +406,7 @@ theorem unseq_race_bug_not_adequate :
     have hCW : C11.checkEffectiveWrite [] sa m1 (.stack 1) amX [] 0 (.int tInt) = .ok (.declared (.int tInt)) := by
       cases sa <;> simp [C11.checkEffectiveWrite, m1, ext_get?_insert_self, hncI, hEffOk]
     have hEnc : C11.encodeObj [] (.int tInt) (.specified (.int tInt 1)) = some bs1 :=
-      C11.Tests.encodeObj_int [] tInt 1 (by decide)
+      C11.encodeObj_int [] tInt 1 (by decide)
     have hLen : bs1.length = 4 := encodeInt_length tInt 1
     simp only [C11.storeObj, hreq1, hResI, C11.accessPathOf, hSzI, hAlI, hEnc, hLen, pX, bind, Except.bind]
     simp [amX, hCW, m2]
@@ -727,7 +415,7 @@ theorem unseq_race_bug_not_adequate :
     have hCW : C11.checkEffectiveWrite [] sa m2 (.stack 1) amX [] 0 (.int tInt) = .ok (.declared (.int tInt)) := by
       cases sa <;> simp [C11.checkEffectiveWrite, m2, m1, ext_get?_insert_self, hncI, hEffOk]
     have hEnc : C11.encodeObj [] (.int tInt) (.specified (.int tInt 2)) = some bs2 :=
-      C11.Tests.encodeObj_int [] tInt 2 (by decide)
+      C11.encodeObj_int [] tInt 2 (by decide)
     have hLen : bs2.length = 4 := encodeInt_length tInt 2
     simp only [C11.storeObj, hreq2, hResI, C11.accessPathOf, hSzI, hAlI, hEnc, hLen, pX, bind, Except.bind]
     simp [amX, hCW, m3, show C11.pathIsConst [] amX.origin [] = false by decide]
@@ -736,10 +424,10 @@ theorem unseq_race_bug_not_adequate :
     have hCR : C11.checkEffectiveRead [] sa m3 (.stack 1) [] 0 (.int tInt) = .ok () := by
       cases sa <;> simp [C11.checkEffectiveRead, m3, m2, m1, ext_get?_insert_self, hncI, hEffOk]
     have hRead : C11.readBytesFromHeap m3.heap (.stack 1) 0 4 = some bs2 := by
-      have h := C11.Tests.readBytesFromHeap_writeBytesToHeap (h := m2.heap) (aid := .stack 1) (start := 0) (bs := bs2)
+      have h := C11.readBytesFromHeap_writeBytesToHeap (h := m2.heap) (aid := .stack 1) (start := 0) (bs := bs2)
       rwa [show bs2.length = 4 from encodeInt_length tInt 2] at h
     have hDec : C11.decodeObj [] (.int tInt) bs2 = some (.specified (.int tInt 2)) := by
-      rw [C11.Tests.decodeObj_int]; exact decodeInt_encodeInt tInt 2 (by decide)
+      rw [C11.decodeObj_int]; exact decodeInt_encodeInt tInt 2 (by decide)
     simp only [C11.loadObj, hreq3, hResI, C11.accessPathOf, C11.isNonCharScalar, hSzI, hAlI, pX, bind, Except.bind]
     simp [amX, hCR, hRead, hDec]
   have hconf : C11.Footprint.conflicts fw fr = true := by decide
@@ -753,39 +441,39 @@ theorem unseq_race_bug_not_adequate :
   have hEffR_pend : (C11.accessReadEffect [] pX (.int tInt)).pending = fr := rfl
   have hEffR_seq : (C11.accessReadEffect [] pX (.int tInt)).seqTop = false := rfl
   let a0 : Activation := { fn := some 0, scopes := [], params := [] }
-  let a1 : Activation := { fn := some 0, scopes := [⟨1, [(10, .stack 1)]⟩], params := [] }
+  let a1 : Activation := { fn := some 0, scopes := [⟨1, [(1, .stack 1)]⟩], params := [] }
   let kCall := Frame.call Activation.empty
   let kAdd := Frame.expr a1 (.binOpJoin .add tInt)
   let e0 := callMain P0
   let e1 := ExecExpr.bindParams 0 [] [] 2 [kCall] []
   let e2 := ExecExpr.transfer a0 (.block 2) [kCall]
-  let e3 := ExecExpr.enterScope a0 1 [(10, .int tInt)] [] (.block 2) [kCall] []
-  let e4 := ExecExpr.enterScope a0 1 [] [(10, .stack 1)] (.block 2) [kCall] []
+  let e3 := ExecExpr.enterScope a0 1 [(1, .int tInt)] [] (.block 2) [kCall] []
+  let e4 := ExecExpr.enterScope a0 1 [] [(1, .stack 1)] (.block 2) [kCall] []
   let e5 := ExecExpr.transfer a1 (.block 2) [kCall]
   let e6 := ExecExpr.stmt a1 2 [kCall]
-  let e7 := ExecExpr.expr a1 (.val (.ofInt tInt 1)) [.stmt a1 (.initDecl 10 1), kCall]
-  let e8 := ExecExpr.resume (.stmt a1 (.initDecl 10 1)) (.ofInt tInt 1) [kCall]
+  let e7 := ExecExpr.expr a1 (.val (.ofInt tInt 1)) [.stmt a1 (.initDecl 1 1), kCall]
+  let e8 := ExecExpr.resume (.stmt a1 (.initDecl 1 1)) (.ofInt tInt 1) [kCall]
   let e9 := ExecExpr.transfer a1 (.block 1) [kCall]
   let e10 := ExecExpr.stmt a1 1 [kCall]
-  let e11 := ExecExpr.expr a1 (.binOp .add tInt (.store (.int tInt) (.localAddr 10) (.val (.ofInt tInt 2)))
-                (.load (.int tInt) (.localAddr 10))) [.stmt a1 .ret, kCall]
-  let e12 := ExecExpr.unseq (.expr a1 (.store (.int tInt) (.localAddr 10) (.val (.ofInt tInt 2))) [])
-                (.expr a1 (.load (.int tInt) (.localAddr 10)) []) .empty .empty [kAdd, .stmt a1 .ret, kCall] .empty .empty none
+  let e11 := ExecExpr.expr a1 (.binOp .add tInt (.store (.int tInt) (.localAddr 1) (.val (.ofInt tInt 2)))
+                (.load (.int tInt) (.localAddr 1))) [.stmt a1 .ret, kCall]
+  let e12 := ExecExpr.unseq (.expr a1 (.store (.int tInt) (.localAddr 1) (.val (.ofInt tInt 2))) [])
+                (.expr a1 (.load (.int tInt) (.localAddr 1)) []) .empty .empty [kAdd, .stmt a1 .ret, kCall] .empty .empty none
   let e13 := ExecExpr.unseq
-                (.unseq (.expr a1 (.localAddr 10) []) (.expr a1 (.val (.ofInt tInt 2)) [])
+                (.unseq (.expr a1 (.localAddr 1) []) (.expr a1 (.val (.ofInt tInt 2)) [])
                   .empty .empty [] .empty .empty (some (a1, .int tInt)))
-                (.expr a1 (.load (.int tInt) (.localAddr 10)) []) .empty .empty [kAdd, .stmt a1 .ret, kCall] .empty .empty none
+                (.expr a1 (.load (.int tInt) (.localAddr 1)) []) .empty .empty [kAdd, .stmt a1 .ret, kCall] .empty .empty none
   let e14 := ExecExpr.unseq
                 (.unseq (.val (.ofPtr pX)) (.expr a1 (.val (.ofInt tInt 2)) [])
                   .empty .empty [] .empty .empty (some (a1, .int tInt)))
-                (.expr a1 (.load (.int tInt) (.localAddr 10)) []) .empty .empty [kAdd, .stmt a1 .ret, kCall] .empty .empty none
+                (.expr a1 (.load (.int tInt) (.localAddr 1)) []) .empty .empty [kAdd, .stmt a1 .ret, kCall] .empty .empty none
   let e15 := ExecExpr.unseq
                 (.unseq (.val (.ofPtr pX)) (.val (.ofInt tInt 2))
                   .empty .empty [] .empty .empty (some (a1, .int tInt)))
-                (.expr a1 (.load (.int tInt) (.localAddr 10)) []) .empty .empty [kAdd, .stmt a1 .ret, kCall] .empty .empty none
-  let e16 := ExecExpr.unseq (.val (.ofInt tInt 2)) (.expr a1 (.load (.int tInt) (.localAddr 10)) [])
+                (.expr a1 (.load (.int tInt) (.localAddr 1)) []) .empty .empty [kAdd, .stmt a1 .ret, kCall] .empty .empty none
+  let e16 := ExecExpr.unseq (.val (.ofInt tInt 2)) (.expr a1 (.load (.int tInt) (.localAddr 1)) [])
                 fw .empty [kAdd, .stmt a1 .ret, kCall] fw .empty none
-  let e17 := ExecExpr.unseq (.val (.ofInt tInt 2)) (.expr a1 (.localAddr 10) [.expr a1 (.load (.int tInt))])
+  let e17 := ExecExpr.unseq (.val (.ofInt tInt 2)) (.expr a1 (.localAddr 1) [.expr a1 (.load (.int tInt))])
                 fw .empty [kAdd, .stmt a1 .ret, kCall] fw .empty none
   let e18 := ExecExpr.unseq (.val (.ofInt tInt 2)) (.resume (.expr a1 (.load (.int tInt))) (.ofPtr pX) [])
                 fw .empty [kAdd, .stmt a1 .ret, kCall] fw .empty none
@@ -796,19 +484,19 @@ theorem unseq_race_bug_not_adequate :
   have s2 : (e2, σ0') ∈ stepList e1 σ0' := by simp [e1, e2, a0, stepList, stepsTagged, C11.Effect.empty]
   have s3 : (e3, σ0') ∈ stepList e2 σ0' := by
     simp [e2, e3, a0, σ0', P0, unseqRaceBugProg, stepList, stepsTagged, Activation.scopePath, C11.commonPrefixLen,
-      C11.lookupFunById, C11.lookupScopeDef, C11.Effect.empty]
+      C11.lookupFunById, C11.lookupScopeDef, C11.Effect.empty, tInt_eq, qNone_eq]
   have s4 : (e4, σ1) ∈ stepList e3 σ0' := by
     simp [e3, e4, a0, σ0', σ1, P0, unseqRaceBugProg, stepList, stepsTagged, hcs1, C11.Effect.empty]
   have s5 : (e5, σ1) ∈ stepList e4 σ1 := by simp [e4, e5, a0, a1, stepList, stepsTagged, C11.Effect.empty]
   have s6 : (e6, σ1) ∈ stepList e5 σ1 := by
     simp [e5, e6, a1, σ1, P0, unseqRaceBugProg, stepList, stepsTagged, Activation.scopePath, C11.commonPrefixLen,
-      C11.lookupFunById, C11.Effect.empty]
+      C11.lookupFunById, C11.Effect.empty, tInt_eq, qNone_eq]
   have s7 : (e7, σ1) ∈ stepList e6 σ1 := by
-    simp [e6, e7, a1, σ1, P0, unseqRaceBugProg, stepList, stepsTagged, C11.lookupFunById, C11.Effect.empty]
+    simp [e6, e7, a1, σ1, P0, unseqRaceBugProg, stepList, stepsTagged, C11.lookupFunById, C11.Effect.empty, tInt_eq, qNone_eq]
   have s8 : (e8, σ1) ∈ stepList e7 σ1 := by simp [e7, e8, stepList, stepsTagged, finish, C11.Effect.empty]
   have s9 : (e9, σ2) ∈ stepList e8 σ1 := by
     simp only [e8, e9, stepList, stepsTagged, C11.stepResumeStmt, σ1, σ2]
-    change (e9, σ2) ∈ List.map Prod.snd ((match C11.lookupDeclType P0.funs[0] 10 with
+    change (e9, σ2) ∈ List.map Prod.snd ((match C11.lookupDeclType P0.funs[0] 1 with
       | some ty =>
         let p := C11.initialDeclaredPtr (.stack 1) ty
         let eff := C11.accessWriteEffect P0.tagEnv p ty
@@ -816,15 +504,15 @@ theorem unseq_race_bug_not_adequate :
         | .ok mem' => [(eff, .transfer a1 (.block 1) [kCall], { σ1 with mem := mem' })]
         | .error f => [(eff, .fault f, σ1)]
       | none => [(.empty, .fault .malformedCore, σ1)]) : List (C11.Effect × ExecExpr × State))
-    rw [show C11.lookupDeclType P0.funs[0] 10 = some (.int tInt) from rfl]; dsimp only
+    rw [show C11.lookupDeclType P0.funs[0] 1 = some (.int tInt) from rfl]; dsimp only
     rw [show P0.tagEnv = [] from rfl, show C11.initialDeclaredPtr (.stack 1) (.int tInt) = pX from rfl,
         hst1 cfg.strictAliasing]
     exact List.mem_map_of_mem (List.mem_singleton_self _)
   have s10 : (e10, σ2) ∈ stepList e9 σ2 := by
     simp [e9, e10, a1, σ2, P0, unseqRaceBugProg, stepList, stepsTagged, Activation.scopePath, C11.commonPrefixLen,
-      C11.lookupFunById, C11.Effect.empty]
+      C11.lookupFunById, C11.Effect.empty, tInt_eq, qNone_eq]
   have s11 : (e11, σ2) ∈ stepList e10 σ2 := by
-    simp [e10, e11, a1, σ2, P0, unseqRaceBugProg, stepList, stepsTagged, C11.lookupFunById, C11.Effect.empty]
+    simp [e10, e11, a1, σ2, P0, unseqRaceBugProg, stepList, stepsTagged, C11.lookupFunById, C11.Effect.empty, tInt_eq, qNone_eq]
   have s12 : (e12, σ2) ∈ stepList e11 σ2 := by simp [e11, e12, kAdd, stepList, stepsTagged, ExecExpr.unseqInit, C11.Effect.empty]
   have s13 : (e13, σ2) ∈ stepList e12 σ2 := by
     simp [e12, e13, σ2, stepList, stepsTagged, C11.hasActiveCall, C11.Footprint.conflicts,
@@ -880,7 +568,7 @@ local bi (IProp GF)
 
 theorem encodeObj_int_ok (te : C11.TagEnv) (n : Int) (h : C11.inRange tInt n = true) :
     C11.encodeObj te (.int tInt) (.specified (.int tInt n)) = some (encodeInt tInt n) :=
-  C11.Tests.encodeObj_int te tInt n h
+  C11.encodeObj_int te tInt n h
 
 theorem represents_int_ok (te : C11.TagEnv) (n : Int) (h : C11.inRange tInt n = true) :
     C11.Represents te (.int tInt) (encodeInt tInt n) (.specified (.int tInt n)) := by
@@ -1158,6 +846,26 @@ theorem wp_transfer_enter (a : Activation) (pc : BlockId) (sid : C11.ScopeId)
     rw [← hdepth]
     simp [hnext, hsdef]
   exact wp_step_det_pure rfl hstep
+
+/-- Enter a single empty block scope (`decls := []`) in one helper step. -/
+theorem wp_transfer_enter_empty {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
+    (a : Activation) (pc : BlockId) (sid : C11.ScopeId) (fdef : FunDef)
+    (blk : Block) (sdef : C11.ScopeDef) (ks : List Frame)
+    {s : Stuckness} {E : CoPset} {Φ : Val → IProp GF}
+    (hfn : a.fn.bind (C11.lookupFunById G.prog) = some fdef)
+    (hblk : fdef.blocks[pc]? = some blk)
+    (hdepth : C11.commonPrefixLen a.scopePath blk.scopes = a.scopes.length)
+    (hnext : blk.scopes[a.scopes.length]? = some sid)
+    (hsdef : C11.lookupScopeDef fdef sid = some sdef)
+    (hempty : sdef.decls = []) :
+    ▷ ▷ WP (ExecExpr.transfer { a with scopes := a.scopes ++ [⟨sid, []⟩] } (.block pc) ks) @ s; E {{ Φ }} ⊢
+      WP (ExecExpr.transfer a (.block pc) ks) @ s; E {{ Φ }} := by
+  iintro Hcont
+  iapply wp_transfer_enter a pc sid fdef blk sdef ks hfn hblk hdepth hnext hsdef
+  iintro !>
+  rw [hempty]
+  iapply wp_enterScope_nil a sid [] (.block pc) ks
+  iexact Hcont
 
 theorem wpΔ_load_int_ro (a : Activation) (am : AllocMeta) (Eeff : EffTypeState)
     (p : PtrVal) (n : Int) (q : Qp) (ep : Term)
@@ -1775,26 +1483,40 @@ theorem abs_diff_spec {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
       dsimp only [finish]
       iapply wp_resume_branch_true a1 1 2 (.ofInt tInt 1) ks (fun _ => rfl)
       iintro !>
-      iapply wp_transfer_block a1 1 ks absDiffFun absDiffFun.blocks[1] hfn1 rfl rfl
+      let a1t : Activation := { a1 with scopes := a1.scopes ++ [⟨2, []⟩] }
+      have hfn1t : a1t.fn.bind (C11.lookupFunById G.prog) = some absDiffFun := hfn1
+      have hloadAt : ∀ Q, Q -∗ C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly ⊤ (.expr a1t (.localAddr 1) [])
+          (fun v => iprop(⌜v = .ofPtr (C11.initialDeclaredPtr aidA (.int tInt))⌝ ∗ Q)) := by
+        intro Q; iintro HQ; iapply wpΔ_localAddr_ro a1t 1 absDiffFun aidA (.int tInt) hfn1t rfl rfl
+        isplitr; (ipureintro; rfl); iexact HQ
+      have hloadBt : ∀ Q, Q -∗ C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly ⊤ (.expr a1t (.localAddr 2) [])
+          (fun v => iprop(⌜v = .ofPtr (C11.initialDeclaredPtr aidB (.int tInt))⌝ ∗ Q)) := by
+        intro Q; iintro HQ; iapply wpΔ_localAddr_ro a1t 2 absDiffFun aidB (.int tInt) hfn1t rfl rfl
+        isplitr; (ipureintro; rfl); iexact HQ
+      iapply wp_transfer_enter_empty a1 1 2 absDiffFun absDiffFun.blocks[1] absDiffFun.scopes[1] ks hfn1 rfl rfl rfl rfl rfl
+      iintro !> !>
+      iapply wp_transfer_block a1t 1 ks absDiffFun absDiffFun.blocks[1] hfn1t rfl rfl
       iintro !>
-      iapply wp_stmt_ret_some a1 1 _ ks absDiffFun absDiffFun.blocks[1] hfn1 rfl rfl
+      iapply wp_stmt_ret_some a1t 1 _ ks absDiffFun absDiffFun.blocks[1] hfn1t rfl rfl
       iintro !>
       have hsub : C11.evalTermBinOp .sub tInt (.ofInt tInt a) (.ofInt tInt b) =
           .ok (.ofInt tInt (a - b)) := evalTermBinOp_sub_int a b ha hb hdiff
-      iapply wp_expr_ro a1 _ (.stmt a1 .ret :: ks)
-      iapply wpΔ_binOp_ro a1 .sub tInt _ _ (.ofInt tInt a) (.ofInt tInt b)
+      iapply wp_expr_ro a1t _ (.stmt a1t .ret :: ks)
+      iapply wpΔ_binOp_ro a1t .sub tInt _ _ (.ofInt tInt a) (.ofInt tInt b)
         (.ofInt tInt (a - b)) _ _ hsub $$ HpA HpB [] [] [HΦ HlA HlB]
       · iintro Hp
-        iapply wpΔ_load_int_ro a1 amA (.declared (.int tInt)) _ a 1 _ hloadA $$ Hp
+        iapply wpΔ_load_int_ro a1t amA (.declared (.int tInt)) _ a 1 _ hloadAt $$ Hp
         iintro Hp'; isplitr; · ipureintro; rfl
         · iexact Hp'
       · iintro Hp
-        iapply wpΔ_load_int_ro a1 amB (.declared (.int tInt)) _ b 1 _ hloadB $$ Hp
+        iapply wpΔ_load_int_ro a1t amB (.declared (.int tInt)) _ b 1 _ hloadBt $$ Hp
         iintro Hp'; isplitr; · ipureintro; rfl
         · iexact Hp'
       · iintro HpA' HpB'
         dsimp only [finish]
         iapply wp_resume_stmt_ret
+        iintro !>
+        iapply wp_transfer_pop_empty a1t 2 [⟨1, []⟩] (.ret (.ofInt tInt (a - b))) ks absDiffFun [] hfn1t rfl rfl (by decide)
         iintro !>
         iapply wp_transfer_pop_empty a1 1 [] (.ret (.ofInt tInt (a - b))) ks absDiffFun [] hfn1 rfl rfl (Nat.zero_lt_one)
         iintro !>
@@ -1821,26 +1543,40 @@ theorem abs_diff_spec {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
       dsimp only [finish]
       iapply wp_resume_branch_false a1 1 2 (.ofInt tInt 0) ks (fun _ => rfl)
       iintro !>
-      iapply wp_transfer_block a1 2 ks absDiffFun absDiffFun.blocks[2] hfn1 rfl rfl
+      let a1e : Activation := { a1 with scopes := a1.scopes ++ [⟨3, []⟩] }
+      have hfn1e : a1e.fn.bind (C11.lookupFunById G.prog) = some absDiffFun := hfn1
+      have hloadAe : ∀ Q, Q -∗ C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly ⊤ (.expr a1e (.localAddr 1) [])
+          (fun v => iprop(⌜v = .ofPtr (C11.initialDeclaredPtr aidA (.int tInt))⌝ ∗ Q)) := by
+        intro Q; iintro HQ; iapply wpΔ_localAddr_ro a1e 1 absDiffFun aidA (.int tInt) hfn1e rfl rfl
+        isplitr; (ipureintro; rfl); iexact HQ
+      have hloadBe : ∀ Q, Q -∗ C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly ⊤ (.expr a1e (.localAddr 2) [])
+          (fun v => iprop(⌜v = .ofPtr (C11.initialDeclaredPtr aidB (.int tInt))⌝ ∗ Q)) := by
+        intro Q; iintro HQ; iapply wpΔ_localAddr_ro a1e 2 absDiffFun aidB (.int tInt) hfn1e rfl rfl
+        isplitr; (ipureintro; rfl); iexact HQ
+      iapply wp_transfer_enter_empty a1 2 3 absDiffFun absDiffFun.blocks[2] absDiffFun.scopes[2] ks hfn1 rfl rfl rfl rfl rfl
+      iintro !> !>
+      iapply wp_transfer_block a1e 2 ks absDiffFun absDiffFun.blocks[2] hfn1e rfl rfl
       iintro !>
-      iapply wp_stmt_ret_some a1 2 _ ks absDiffFun absDiffFun.blocks[2] hfn1 rfl rfl
+      iapply wp_stmt_ret_some a1e 2 _ ks absDiffFun absDiffFun.blocks[2] hfn1e rfl rfl
       iintro !>
       have hsub : C11.evalTermBinOp .sub tInt (.ofInt tInt b) (.ofInt tInt a) =
           .ok (.ofInt tInt (b - a)) := evalTermBinOp_sub_int b a hb ha hdiff
-      iapply wp_expr_ro a1 _ (.stmt a1 .ret :: ks)
-      iapply wpΔ_binOp_ro a1 .sub tInt _ _ (.ofInt tInt b) (.ofInt tInt a)
+      iapply wp_expr_ro a1e _ (.stmt a1e .ret :: ks)
+      iapply wpΔ_binOp_ro a1e .sub tInt _ _ (.ofInt tInt b) (.ofInt tInt a)
         (.ofInt tInt (b - a)) _ _ hsub $$ HpB HpA [] [] [HΦ HlA HlB]
       · iintro Hp
-        iapply wpΔ_load_int_ro a1 amB (.declared (.int tInt)) _ b 1 _ hloadB $$ Hp
+        iapply wpΔ_load_int_ro a1e amB (.declared (.int tInt)) _ b 1 _ hloadBe $$ Hp
         iintro Hp'; isplitr; · ipureintro; rfl
         · iexact Hp'
       · iintro Hp
-        iapply wpΔ_load_int_ro a1 amA (.declared (.int tInt)) _ a 1 _ hloadA $$ Hp
+        iapply wpΔ_load_int_ro a1e amA (.declared (.int tInt)) _ a 1 _ hloadAe $$ Hp
         iintro Hp'; isplitr; · ipureintro; rfl
         · iexact Hp'
       · iintro HpB' HpA'
         dsimp only [finish]
         iapply wp_resume_stmt_ret
+        iintro !>
+        iapply wp_transfer_pop_empty a1e 3 [⟨1, []⟩] (.ret (.ofInt tInt (b - a))) ks absDiffFun [] hfn1e rfl rfl (by decide)
         iintro !>
         iapply wp_transfer_pop_empty a1 1 [] (.ret (.ofInt tInt (b - a))) ks absDiffFun [] hfn1 rfl rfl (Nat.zero_lt_one)
         iintro !>
@@ -1882,12 +1618,12 @@ theorem abs_diff_adequate :
   iintro !>
   let am0 : Activation := ⟨some 1, [], []⟩
   have hfnM0 : am0.fn.bind (C11.lookupFunById G.prog) = some absDiffMainFun := by rw [hprog]; rfl
-  iapply wp_transfer_enter am0 1 2 absDiffMainFun absDiffMainFun.blocks[1] absDiffMainFun.scopes[0] [Frame.call Activation.empty] hfnM0 rfl rfl rfl rfl
+  iapply wp_transfer_enter am0 1 4 absDiffMainFun absDiffMainFun.blocks[1] absDiffMainFun.scopes[0] [Frame.call Activation.empty] hfnM0 rfl rfl rfl rfl
   iintro !>
   simp only [absDiffMainFun, List.getElem_cons_zero]
-  iapply wp_enterScope_nil am0 2 [] (.block 1) [Frame.call Activation.empty]
+  iapply wp_enterScope_nil am0 4 [] (.block 1) [Frame.call Activation.empty]
   iintro !>
-  let am1 : Activation := ⟨some 1, [⟨2, []⟩], []⟩
+  let am1 : Activation := ⟨some 1, [⟨4, []⟩], []⟩
   have hfnM1 : am1.fn.bind (C11.lookupFunById G.prog) = some absDiffMainFun := by rw [hprog]; rfl
   iapply wp_transfer_block am1 1 [Frame.call Activation.empty] absDiffMainFun absDiffMainFun.blocks[1] hfnM1 rfl rfl
   iintro !>
@@ -1921,7 +1657,7 @@ theorem abs_diff_adequate :
     iintro !>
     have h17 : (if (10 : Int) ≥ 27 then (10 : Int) - 27 else 27 - 10) = 17 := by decide
     simp only [h17]
-    iapply wp_transfer_pop_empty am1 2 [] (.ret (.ofInt tInt 17)) [kOut] absDiffMainFun [] hfnM1 rfl rfl (Nat.zero_lt_one)
+    iapply wp_transfer_pop_empty am1 4 [] (.ret (.ofInt tInt 17)) [kOut] absDiffMainFun [] hfnM1 rfl rfl (Nat.zero_lt_one)
     iintro !>
     iapply wp_transfer_ret_done am0 (.ofInt tInt 17) [kOut] rfl rfl
     iintro !>
@@ -2196,20 +1932,20 @@ theorem swap_ints_adequate :
   iapply wp_transfer_enter am0 4 2 swapMainFun swapMainFun.blocks[4] swapMainFun.scopes[0] [kOut] hfnM0 rfl rfl rfl rfl
   iintro !>
   simp only [swapMainFun, List.getElem_cons_zero]
-  iapply wp_enterScope_cons am0 2 10 (.int tInt) [(11, .int tInt)] [] (.block 4) [kOut] (by omega)
+  iapply wp_enterScope_cons am0 2 4 (.int tInt) [(5, .int tInt)] [] (.block 4) [kOut] (by omega)
   iintro !> %aidX %amX %⟨hdurX, horigX, hszX, halX, hroX⟩ HsaX HsX
-  iapply wp_enterScope_cons am0 2 11 (.int tInt) [] [(10, aidX)] (.block 4) [kOut] (by omega)
+  iapply wp_enterScope_cons am0 2 5 (.int tInt) [] [(4, aidX)] (.block 4) [kOut] (by omega)
   iintro !> %aidY %amY %⟨hdurY, horigY, hszY, halY, hroY⟩ HsaY HsY
-  iapply wp_enterScope_nil am0 2 [(11, aidY), (10, aidX)] (.block 4) [kOut]
+  iapply wp_enterScope_nil am0 2 [(5, aidY), (4, aidX)] (.block 4) [kOut]
   iintro !>
-  let am1 : Activation := ⟨some 1, [⟨2, [(11, aidY), (10, aidX)]⟩], []⟩
+  let am1 : Activation := ⟨some 1, [⟨2, [(5, aidY), (4, aidX)]⟩], []⟩
   have hfnM1 : am1.fn.bind (C11.lookupFunById G.prog) = some swapMainFun := by rw [hprog]; rfl
   have hszX4 : amX.size = 4 := by omega
   have hszY4 : amY.size = 4 := by omega
   iapply wp_transfer_block am1 4 [kOut] swapMainFun swapMainFun.blocks[4] hfnM1 rfl rfl
   iintro !>
   -- Block 4: int x = 11;
-  iapply wp_stmt_init am1 4 3 10 _ [kOut] swapMainFun swapMainFun.blocks[4] hfnM1 rfl rfl
+  iapply wp_stmt_init am1 4 3 4 _ [kOut] swapMainFun swapMainFun.blocks[4] hfnM1 rfl rfl
   iintro !>
   iapply wp_term_val am1 (.ofInt tInt 11) _
   iintro !>
@@ -2217,7 +1953,7 @@ theorem swap_ints_adequate :
   have hlen11 : (encodeInt tInt 11).length = 4 := encodeInt_length tInt 11
   have hlen31 : (encodeInt tInt 31).length = 4 := encodeInt_length tInt 31
   dsimp only [finish, Val.ofInt]
-  iapply wp_resume_initDecl am1 10 3 swapMainFun aidX amX (.int tInt)
+  iapply wp_resume_initDecl am1 4 3 swapMainFun aidX amX (.int tInt)
     (List.replicate (C11.sizeof G.prog.tagEnv (.int tInt)) .unspec)
     (encodeInt tInt 11) (.specified (.int tInt 11)) [kOut]
     hfnM1 rfl rfl (by omega) (by omega) (by omega) (by simp [hsz4, hszX4])
@@ -2226,12 +1962,12 @@ theorem swap_ints_adequate :
   iapply wp_transfer_block am1 3 [kOut] swapMainFun swapMainFun.blocks[3] hfnM1 rfl rfl
   iintro !>
   -- Block 3: int y = 31;
-  iapply wp_stmt_init am1 3 2 11 _ [kOut] swapMainFun swapMainFun.blocks[3] hfnM1 rfl rfl
+  iapply wp_stmt_init am1 3 2 5 _ [kOut] swapMainFun swapMainFun.blocks[3] hfnM1 rfl rfl
   iintro !>
   iapply wp_term_val am1 (.ofInt tInt 31) _
   iintro !>
   dsimp only [finish, Val.ofInt]
-  iapply wp_resume_initDecl am1 11 2 swapMainFun aidY amY (.int tInt)
+  iapply wp_resume_initDecl am1 5 2 swapMainFun aidY amY (.int tInt)
     (List.replicate (C11.sizeof G.prog.tagEnv (.int tInt)) .unspec)
     (encodeInt tInt 31) (.specified (.int tInt 31)) [kOut]
     hfnM1 rfl rfl (by omega) (by omega) (by omega) (by simp [hsz4, hszY4])
@@ -2249,11 +1985,11 @@ theorem swap_ints_adequate :
   iapply wp_stmt_eval am1 2 1 _ [kOut] swapMainFun swapMainFun.blocks[2] hfnM1 rfl rfl
   iintro !>
   let kN1 := Frame.stmt am1 (.next 1)
-  iapply wp_call2_ro am1 "swap" 0 swapFun (.localAddr 10) (.localAddr 11)
+  iapply wp_call2_ro am1 "swap" 0 swapFun (.localAddr 4) (.localAddr 5)
     (.ofPtr (C11.initialDeclaredPtr aidX (.int tInt))) (.ofPtr (C11.initialDeclaredPtr aidY (.int tInt)))
     iprop(True) iprop(True) [kN1, kOut] hlkS
-    (by iintro _; iapply wpΔ_localAddr_ro am1 10 swapMainFun aidX (.int tInt) hfnM1 rfl rfl; isplitr; (ipureintro; rfl); itrivial)
-    (by iintro _; iapply wpΔ_localAddr_ro am1 11 swapMainFun aidY (.int tInt) hfnM1 rfl rfl; isplitr; (ipureintro; rfl); itrivial)
+    (by iintro _; iapply wpΔ_localAddr_ro am1 4 swapMainFun aidX (.int tInt) hfnM1 rfl rfl; isplitr; (ipureintro; rfl); itrivial)
+    (by iintro _; iapply wpΔ_localAddr_ro am1 5 swapMainFun aidY (.int tInt) hfnM1 rfl rfl; isplitr; (ipureintro; rfl); itrivial)
     rfl
   · itrivial
   · itrivial
@@ -2313,13 +2049,13 @@ theorem swap_ints_adequate :
     ihave HpY' : PointsTo amY (.declared (.int tInt)) (C11.initialDeclaredPtr aidY (.int tInt))
         (.int tInt) 1 (.specified (.int tInt 11)) $$ [HwY']
     · unfold WritablePointsTo; icases HwY' with ⟨_, Hp⟩; iexact Hp
-    have haddrX : ∀ Q, Q -∗ C11.IrisLogic.WPΔ (GF := C11S) C11.Bound.readOnly ⊤ (.expr am1 (.localAddr 10) [])
+    have haddrX : ∀ Q, Q -∗ C11.IrisLogic.WPΔ (GF := C11S) C11.Bound.readOnly ⊤ (.expr am1 (.localAddr 4) [])
         (fun v => iprop(⌜v = .ofPtr (C11.initialDeclaredPtr aidX (.int tInt))⌝ ∗ Q)) := by
-      intro Q; iintro HQ; iapply wpΔ_localAddr_ro am1 10 swapMainFun aidX (.int tInt) hfnM1 rfl rfl
+      intro Q; iintro HQ; iapply wpΔ_localAddr_ro am1 4 swapMainFun aidX (.int tInt) hfnM1 rfl rfl
       isplitr; (ipureintro; rfl); iexact HQ
-    have haddrY : ∀ Q, Q -∗ C11.IrisLogic.WPΔ (GF := C11S) C11.Bound.readOnly ⊤ (.expr am1 (.localAddr 11) [])
+    have haddrY : ∀ Q, Q -∗ C11.IrisLogic.WPΔ (GF := C11S) C11.Bound.readOnly ⊤ (.expr am1 (.localAddr 5) [])
         (fun v => iprop(⌜v = .ofPtr (C11.initialDeclaredPtr aidY (.int tInt))⌝ ∗ Q)) := by
-      intro Q; iintro HQ; iapply wpΔ_localAddr_ro am1 11 swapMainFun aidY (.int tInt) hfnM1 rfl rfl
+      intro Q; iintro HQ; iapply wpΔ_localAddr_ro am1 5 swapMainFun aidY (.int tInt) hfnM1 rfl rfl
       isplitr; (ipureintro; rfl); iexact HQ
     iapply wp_expr_ro am1 _ [Frame.stmt am1 .ret, kOut]
     iapply wpΔ_binOp_ro am1 .add tInt _ _ (.ofInt tInt 3100) (.ofInt tInt 11) (.ofInt tInt 3111) _ _
@@ -2340,12 +2076,12 @@ theorem swap_ints_adequate :
       dsimp only [finish]
       iapply wp_resume_stmt_ret
       iintro !>
-      iapply wp_transfer_pop_slot am1 2 11 aidY [(10, aidX)] [] (.ret (.ofInt tInt 3111)) [kOut] swapMainFun []
+      iapply wp_transfer_pop_slot am1 2 5 aidY [(4, aidX)] [] (.ret (.ofInt tInt 3111)) [kOut] swapMainFun []
         (.int tInt) amY (.declared (.int tInt)) (by omega) hfnM1 rfl rfl (Nat.zero_lt_one) $$ HsaY [HpY'']
       · iapply wpt_int_to_fullBlock aidY amY (.declared (.int tInt)) 11 htag hszY4
         unfold WritablePointsTo; isplitr; (ipureintro; exact hroY); iexact HpY''
       · iintro !>
-        iapply wp_transfer_pop_slot ⟨some 1, [⟨2, [(10, aidX)]⟩], []⟩ 2 10 aidX [] [] (.ret (.ofInt tInt 3111)) [kOut] swapMainFun []
+        iapply wp_transfer_pop_slot ⟨some 1, [⟨2, [(4, aidX)]⟩], []⟩ 2 4 aidX [] [] (.ret (.ofInt tInt 3111)) [kOut] swapMainFun []
           (.int tInt) amX (.declared (.int tInt)) (by omega) hfnM1 rfl rfl (Nat.zero_lt_one) $$ HsaX [HpX'']
         · iapply wpt_int_to_fullBlock aidX amX (.declared (.int tInt)) 31 htag hszX4
           unfold WritablePointsTo; isplitr; (ipureintro; exact hroX); iexact HpX''
@@ -2395,20 +2131,20 @@ theorem heap_pair_adequate :
   iapply wp_transfer_enter am0 8 1 heapPairMainFun heapPairMainFun.blocks[8] heapPairMainFun.scopes[0] [kOut] hfn0 rfl rfl rfl rfl
   iintro !>
   simp only [heapPairMainFun, List.getElem_cons_zero]
-  iapply wp_enterScope_cons am0 1 10 pPair [(11, .int tInt)] [] (.block 8) [kOut] (by omega)
+  iapply wp_enterScope_cons am0 1 1 pPair [(2, .int tInt)] [] (.block 8) [kOut] (by omega)
   iintro !> %aidP %amP %⟨hdurP, horigP, hszP, halP, hroP⟩ HsaP HsP
-  iapply wp_enterScope_cons am0 1 11 (.int tInt) [] [(10, aidP)] (.block 8) [kOut] (by omega)
+  iapply wp_enterScope_cons am0 1 2 (.int tInt) [] [(1, aidP)] (.block 8) [kOut] (by omega)
   iintro !> %aidS %amS %⟨hdurS, horigS, hszS, halS, hroS⟩ HsaS HsS
-  iapply wp_enterScope_nil am0 1 [(11, aidS), (10, aidP)] (.block 8) [kOut]
+  iapply wp_enterScope_nil am0 1 [(2, aidS), (1, aidP)] (.block 8) [kOut]
   iintro !>
-  let am1 : Activation := ⟨some 0, [⟨1, [(11, aidS), (10, aidP)]⟩], []⟩
+  let am1 : Activation := ⟨some 0, [⟨1, [(2, aidS), (1, aidP)]⟩], []⟩
   have hfn1 : am1.fn.bind (C11.lookupFunById G.prog) = some heapPairMainFun := by rw [hprog]; rfl
   have hszP_eq : amP.size = 8 := by omega
   have hszS_eq : amS.size = 4 := by omega
   iapply wp_transfer_block am1 8 [kOut] heapPairMainFun heapPairMainFun.blocks[8] hfn1 rfl rfl
   iintro !>
   -- Block 8: struct Pair *p = malloc(sizeof(struct Pair));
-  iapply wp_stmt_init am1 8 7 10 _ [kOut] heapPairMainFun heapPairMainFun.blocks[8] hfn1 rfl rfl
+  iapply wp_stmt_init am1 8 7 1 _ [kOut] heapPairMainFun heapPairMainFun.blocks[8] hfn1 rfl rfl
   iintro !>
   have hconv_step : ∀ ks,
       ▷ WP (ExecExpr.expr am1 (.malloc (some (.struct "Pair")) 8 8)
@@ -2428,7 +2164,7 @@ theorem heap_pair_adequate :
       simp [stepList, stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr, C11.convPtr, finish]
       rfl)
     iintro !>
-    iapply wp_resume_initDecl am1 10 7 heapPairMainFun aidP amP pPair
+    iapply wp_resume_initDecl am1 1 7 heapPairMainFun aidP amP pPair
       (List.replicate (C11.sizeof G.prog.tagEnv pPair) .unspec)
       (C11.encodePtr .null) (.specified (.ptr .null)) [kOut]
       hfn1 rfl rfl (by omega) (by omega) (by omega) (by simp [hszP8, hszP_eq])
@@ -2445,9 +2181,9 @@ theorem heap_pair_adequate :
     iintro !>
     iapply wp_stmt_branch am1 7 6 5 _ [kOut] heapPairMainFun heapPairMainFun.blocks[7] hfn1 rfl rfl
     iintro !>
-    have haddrP : ∀ Q, Q -∗ C11.IrisLogic.WPΔ (GF := C11S) C11.Bound.readOnly ⊤ (.expr am1 (.localAddr 10) [])
+    have haddrP : ∀ Q, Q -∗ C11.IrisLogic.WPΔ (GF := C11S) C11.Bound.readOnly ⊤ (.expr am1 (.localAddr 1) [])
         (fun v => iprop(⌜v = .ofPtr (C11.initialDeclaredPtr aidP pPair)⌝ ∗ Q)) := by
-      intro Q; iintro HQ; iapply wpΔ_localAddr_ro am1 10 heapPairMainFun aidP pPair hfn1 rfl rfl
+      intro Q; iintro HQ; iapply wpΔ_localAddr_ro am1 1 heapPairMainFun aidP pPair hfn1 rfl rfl
       isplitr; (ipureintro; rfl); iexact HQ
     iapply wp_expr_ro am1 _ [Frame.stmt am1 (.branch 6 5), kOut]
     iapply C11.IrisLogic.wpΔ_step_det_pure rfl (by intro r h; cases h) (fun _ _ _ => rfl)
@@ -2455,50 +2191,51 @@ theorem heap_pair_adequate :
     have hb := C11.IrisLogic.wpΔ_bind_frame (GF := C11S) (E := ⊤) (δ := C11.Bound.readOnly)
       (Φ := fun v => iprop(WP (finish v [Frame.stmt am1 (.branch 6 5), kOut]) @ Iris.Stuckness.NotStuck; ⊤
         {{ v, ⌜v = .ofInt tInt (-1) ∨ v = .ofInt tInt 42⌝ }}))
-      (.expr am1 (.ptrCmpJoin .eq)) (ExecExpr.unseqInit (.expr am1 (.load pPair (.localAddr 10)) []) (.expr am1 (.val (.ofPtr .null)) []) [])
-    dsimp only [plug, ExecExpr.unseqInit, List.nil_append] at hb ⊢
+      (.expr am1 (.unOp .logNot tInt)) (.expr am1 (.load pPair (.localAddr 1)) [])
+    dsimp only [plug, List.nil_append] at hb ⊢
     iapply hb
-    have hu := C11.IrisLogic.wp_unseq (GF := C11S) (E := ⊤)
-      (δ1 := C11.Bound.readOnly) (δ2 := C11.Bound.readOnly)
-      (e1 := .expr am1 (.load pPair (.localAddr 10)) []) (e2 := .expr am1 (.val (.ofPtr .null)) [])
-      (Φ1 := fun v => iprop(⌜v = .ofPtr .null⌝ ∗ PointsTo amP (.declared pPair) (C11.initialDeclaredPtr aidP pPair) pPair 1 (.specified (.ptr .null))))
-      (Φ2 := fun v => iprop(⌜v = .ofPtr .null⌝))
-      (Ψ := fun v => iprop(C11.IrisLogic.WPΔ (GF := C11S) C11.Bound.readOnly ⊤
-        (ExecExpr.resume (.expr am1 (.ptrCmpJoin .eq)) v [])
-        (fun v => iprop(WP (finish v [Frame.stmt am1 (.branch 6 5), kOut]) @ Iris.Stuckness.NotStuck; ⊤
-          {{ v, ⌜v = .ofInt tInt (-1) ∨ v = .ofInt tInt 42⌝ }}))))
-      C11.IrisLogic.boundIndep_readOnly (by simp [C11.hasActiveCall])
-    rw [C11.IrisLogic.bound_readOnly_union] at hu
-    dsimp only [ExecExpr.unseqInit] at hu
-    iapply hu $$ [HpP] [] [HsaP HsaS HsS]
+    iapply C11.IrisLogic.wpΔ_wand $$ [HpP] [HsaP HsaS HsS]
     · iapply wpΔ_load_ptr_ro am1 amP (.declared pPair) _ .null (.struct "Pair") 1 _ haddrP $$ HpP
       iintro Hp'; isplitr; (ipureintro; rfl); iexact Hp'
-    · iapply wpΔ_val_ro; ipureintro; rfl
-    · iintro %v1 %v2 ⟨%hv1, HpP'⟩ %hv2
-      subst hv1 hv2
+    · iintro %v1 ⟨%hv1, HpP'⟩
+      subst hv1
       iapply C11.IrisLogic.wpΔ_step_det_pure rfl (by intro r h; cases h) (fun σ _ _ => by
-        simp [stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr, C11.ptrCmp, finish]
+        simp [stepsTagged, C11.stepResumeExpr, C11.evalTermUnOp, C11.valAsTruthy, Val.ofPtr, finish]
         rfl)
       iintro !>
       iapply C11.IrisLogic.wpΔ_val
       dsimp only [finish]
       iapply wp_resume_branch_true am1 6 5 (.ofInt tInt 1) [kOut] (fun _ => rfl)
       iintro !>
-      iapply wp_transfer_block am1 6 [kOut] heapPairMainFun heapPairMainFun.blocks[6] hfn1 rfl rfl
+      let am1t : Activation := { am1 with scopes := am1.scopes ++ [⟨2, []⟩] }
+      have hfn1t : am1t.fn.bind (C11.lookupFunById G.prog) = some heapPairMainFun := hfn1
+      iapply wp_transfer_enter_empty am1 6 2 heapPairMainFun heapPairMainFun.blocks[6] heapPairMainFun.scopes[1] [kOut] hfn1 rfl rfl rfl rfl rfl
+      iintro !> !>
+      iapply wp_transfer_block am1t 6 [kOut] heapPairMainFun heapPairMainFun.blocks[6] hfn1t rfl rfl
       iintro !>
-      iapply wp_stmt_ret_some am1 6 _ [kOut] heapPairMainFun heapPairMainFun.blocks[6] hfn1 rfl rfl
+      iapply wp_stmt_ret_some am1t 6 _ [kOut] heapPairMainFun heapPairMainFun.blocks[6] hfn1t rfl rfl
       iintro !>
-      iapply wp_term_val am1 (.ofInt tInt (-1)) _
+      iapply wp_term_unOp am1t .neg tInt (.val (.ofInt tInt 1)) _
+      iintro !>
+      iapply wp_term_val am1t (.ofInt tInt 1) _
       iintro !>
       dsimp only [finish]
+      iapply wp_step_det_pure rfl (fun σ _ _ => by
+        simp [stepList, stepsTagged, C11.stepResumeExpr, C11.evalTermUnOp, C11.evalUnOp,
+          C11.valAsInt?, Val.ofInt, finish, show C11.inRange tInt 1 = true by decide,
+          show C11.promoteInt tInt = tInt from rfl]
+        rfl)
+      iintro !>
       iapply wp_resume_stmt_ret
       iintro !>
-      iapply wp_transfer_pop_slot am1 1 11 aidS [(10, aidP)] [] (.ret (.ofInt tInt (-1))) [kOut] heapPairMainFun []
+      iapply wp_transfer_pop_empty am1t 2 [⟨1, [(2, aidS), (1, aidP)]⟩] (.ret (.ofInt tInt (-1))) [kOut] heapPairMainFun [] hfn1t rfl rfl (by decide)
+      iintro !>
+      iapply wp_transfer_pop_slot am1 1 2 aidS [(1, aidP)] [] (.ret (.ofInt tInt (-1))) [kOut] heapPairMainFun []
         (.int tInt) amS (.declared (.int tInt)) (by omega) hfn1 rfl rfl (Nat.zero_lt_one) $$ HsaS [HsS]
       · unfold C11.IrisLogic.FullBlock; iexists (List.replicate (C11.sizeof G.prog.tagEnv (.int tInt)) .unspec)
         isplitr; (ipureintro; simp [hsz4, hszS_eq]); iexact HsS
       · iintro !>
-        iapply wp_transfer_pop_slot ⟨some 0, [⟨1, [(10, aidP)]⟩], []⟩ 1 10 aidP [] [] (.ret (.ofInt tInt (-1))) [kOut] heapPairMainFun []
+        iapply wp_transfer_pop_slot ⟨some 0, [⟨1, [(1, aidP)]⟩], []⟩ 1 1 aidP [] [] (.ret (.ofInt tInt (-1))) [kOut] heapPairMainFun []
           pPair amP (.declared pPair) (by omega) hfn1 rfl rfl (Nat.zero_lt_one) $$ HsaP [HpP']
         · iapply wpt_ptr_to_fullBlock aidP amP (.struct "Pair") .null hszP8 hszP_eq
           unfold WritablePointsTo; isplitr; (ipureintro; exact hroP); iexact HpP'
@@ -2533,7 +2270,7 @@ theorem heap_pair_adequate :
       simp [stepList, stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr, hp, hcv', finish]
       rfl) $$ HsH
     iintro !> HsH
-    iapply wp_resume_initDecl am1 10 7 heapPairMainFun aidP amP pPair
+    iapply wp_resume_initDecl am1 1 7 heapPairMainFun aidP amP pPair
       (List.replicate (C11.sizeof G.prog.tagEnv pPair) .unspec)
       (C11.encodePtr pH) (.specified (.ptr pH)) [kOut]
       hfn1 rfl rfl (by omega) (by omega) (by omega) (by simp [hszP8, hszP_eq])
@@ -2567,9 +2304,9 @@ theorem heap_pair_adequate :
       refine ⟨rfl, ⟨4, .int tInt, 4, 1⟩, by decide, Nat.zero_lt_one, by decide, rfl, by rw [hszH]; decide,
         by decide, .inr ⟨4, .int tInt, by decide, rfl, by decide, by decide⟩⟩
     -- Keep raw Slices HsX, HsY through block 7's ptrCmp check, then convert to WritablePointsTo
-    have haddrP : ∀ Q, Q -∗ C11.IrisLogic.WPΔ (GF := C11S) C11.Bound.readOnly ⊤ (.expr am1 (.localAddr 10) [])
+    have haddrP : ∀ Q, Q -∗ C11.IrisLogic.WPΔ (GF := C11S) C11.Bound.readOnly ⊤ (.expr am1 (.localAddr 1) [])
         (fun v => iprop(⌜v = .ofPtr (C11.initialDeclaredPtr aidP pPair)⌝ ∗ Q)) := by
-      intro Q; iintro HQ; iapply wpΔ_localAddr_ro am1 10 heapPairMainFun aidP pPair hfn1 rfl rfl
+      intro Q; iintro HQ; iapply wpΔ_localAddr_ro am1 1 heapPairMainFun aidP pPair hfn1 rfl rfl
       isplitr; (ipureintro; rfl); iexact HQ
     have hmsX : ∀ m, C11.requireLive m aidH = .ok amH → C11.memberShift G.prog.tagEnv m pH "Pair" "x" = .ok pX := by
       intro m hreq; rw [htag, hpH_eq]
@@ -2594,35 +2331,22 @@ theorem heap_pair_adequate :
     have hb7 := C11.IrisLogic.wpΔ_bind_frame (GF := C11S) (E := ⊤) (δ := C11.Bound.readOnly)
       (Φ := fun v => iprop(WP (finish v [Frame.stmt am1 (.branch 6 5), kOut]) @ Iris.Stuckness.NotStuck; ⊤
         {{ v, ⌜v = .ofInt tInt (-1) ∨ v = .ofInt tInt 42⌝ }}))
-      (.expr am1 (.ptrCmpJoin .eq)) (ExecExpr.unseqInit (.expr am1 (.load pPair (.localAddr 10)) []) (.expr am1 (.val (.ofPtr .null)) []) [])
-    dsimp only [plug, ExecExpr.unseqInit, List.nil_append] at hb7 ⊢
+      (.expr am1 (.unOp .logNot tInt)) (.expr am1 (.load pPair (.localAddr 1)) [])
+    dsimp only [plug, List.nil_append] at hb7 ⊢
     iapply hb7
-    have hu7 := C11.IrisLogic.wp_unseq (GF := C11S) (E := ⊤)
-      (δ1 := C11.Bound.readOnly) (δ2 := C11.Bound.readOnly)
-      (e1 := .expr am1 (.load pPair (.localAddr 10)) []) (e2 := .expr am1 (.val (.ofPtr .null)) [])
-      (Φ1 := fun v => iprop(⌜v = .ofPtr pH⌝ ∗ PointsTo amP (.declared pPair) (C11.initialDeclaredPtr aidP pPair) pPair 1 (.specified (.ptr pH))))
-      (Φ2 := fun v => iprop(⌜v = .ofPtr .null⌝))
-      (Ψ := fun v => iprop(C11.IrisLogic.WPΔ (GF := C11S) C11.Bound.readOnly ⊤
-        (ExecExpr.resume (.expr am1 (.ptrCmpJoin .eq)) v [])
-        (fun v => iprop(WP (finish v [Frame.stmt am1 (.branch 6 5), kOut]) @ Iris.Stuckness.NotStuck; ⊤
-          {{ v, ⌜v = .ofInt tInt (-1) ∨ v = .ofInt tInt 42⌝ }}))))
-      C11.IrisLogic.boundIndep_readOnly (by simp [C11.hasActiveCall])
-    rw [C11.IrisLogic.bound_readOnly_union] at hu7
-    dsimp only [ExecExpr.unseqInit] at hu7
-    iapply hu7 $$ [HpP] [] [HsaP HsaS HsS HmH HsX HsY]
+    iapply C11.IrisLogic.wpΔ_wand $$ [HpP] [HsaP HsaS HsS HmH HsX HsY]
     · iapply wpΔ_load_ptr_ro am1 amP (.declared pPair) _ pH (.struct "Pair") 1 _ haddrP $$ HpP
       iintro Hp'; isplitr; (ipureintro; rfl); iexact Hp'
-    · iapply wpΔ_val_ro; ipureintro; rfl
-    · iintro %v1 %v2 ⟨%hv1, HpP'⟩ %hv2
-      subst hv1 hv2
-      have hcmp0 : ∀ m, C11.requireLive m aidH = .ok amH → C11.ptrCmp G.prog.tagEnv m .eq pH .null = .ok 0 := by
+    · iintro %v1 ⟨%hv1, HpP'⟩
+      subst hv1
+      have htruth : ∀ m, C11.requireLive m aidH = .ok amH → C11.valAsTruthy G.prog.tagEnv m (.ofPtr pH) = .ok true := by
         intro m hreq; rw [htag, hpH_eq]
-        simp [C11.ptrCmp, C11.initialHeapPtr, hreq, C11.resolveDomain, C11.resolvePath, C11.resolvePath.go,
-          show C11.sizeof pairTagEnv (.struct "Pair") = 8 by decide, bind, Except.bind]
+        simp [C11.valAsTruthy, C11.initialHeapPtr, Val.ofPtr, hreq, C11.resolveDomain,
+          C11.resolvePath, C11.resolvePath.go, show C11.sizeof pairTagEnv (.struct "Pair") = 8 by decide]
       iapply C11.IrisLogic.wpΔ_step_det_slice (by decide : (List.replicate 4 MemByte.unspec).length > 0)
         rfl (by intro r h; cases h) (fun σ hp _ hreq => by
-        have hcmp' := hcmp0 σ.mem hreq
-        simp [stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr, hp, hcmp', finish]
+        have ht' := htruth σ.mem hreq
+        simp [stepsTagged, C11.stepResumeExpr, C11.evalTermUnOp, hp, ht', finish]
         rfl) $$ HsX
       iintro !> HsX
       iapply C11.IrisLogic.wpΔ_val
@@ -2679,7 +2403,7 @@ theorem heap_pair_adequate :
       have hlen25 : (encodeInt tInt 25).length = 4 := encodeInt_length tInt 25
       iapply wp_store_ro_sep am1 amH (.planned (.struct "Pair")) pX (.int tInt)
         (.unspecified (.int tInt)) (.specified (.int tInt 17)) (encodeInt tInt 17)
-        (.memberShift (.load pPair (.localAddr 10)) "Pair" "x") (.val (.ofInt tInt 17))
+        (.memberShift (.load pPair (.localAddr 1)) "Pair" "x") (.val (.ofInt tInt 17))
         [Frame.stmt am1 (.next 4), kOut]
         iprop(PointsTo amP (.declared pPair) (C11.initialDeclaredPtr aidP pPair) pPair 1 (.specified (.ptr pH)) ∗
               Slice aidH 4 1 amH (.planned (.struct "Pair")) (List.replicate 4 .unspec))
@@ -2727,7 +2451,7 @@ theorem heap_pair_adequate :
         iintro !>
         iapply wp_store_ro_sep am1 amH (.planned (.struct "Pair")) pY (.int tInt)
           (.unspecified (.int tInt)) (.specified (.int tInt 25)) (encodeInt tInt 25)
-          (.memberShift (.load pPair (.localAddr 10)) "Pair" "y") (.val (.ofInt tInt 25))
+          (.memberShift (.load pPair (.localAddr 1)) "Pair" "y") (.val (.ofInt tInt 25))
           [Frame.stmt am1 (.next 3), kOut]
           iprop(PointsTo amP (.declared pPair) (C11.initialDeclaredPtr aidP pPair) pPair 1 (.specified (.ptr pH)) ∗
                 Slice aidH 0 1 amH (.planned (.struct "Pair")) (encodeInt tInt 17))
@@ -2797,7 +2521,7 @@ theorem heap_pair_adequate :
               rw [Qp.half_add_half 1] at hsm
               iapply hsm; iframe H1 H2
           icases hsplitP.mp $$ HpP2 with ⟨HpP_L, HpP_R⟩
-          iapply wp_expr_ro am1 _ [Frame.stmt am1 (.initDecl 11 2), kOut]
+          iapply wp_expr_ro am1 _ [Frame.stmt am1 (.initDecl 2 2), kOut]
           iapply wpΔ_binOp_ro am1 .add tInt _ _ (.ofInt tInt 17) (.ofInt tInt 25) (.ofInt tInt 42)
             iprop(PointsTo amP (.declared pPair) (C11.initialDeclaredPtr aidP pPair) pPair (Qp.half 1) (.specified (.ptr pH)) ∗
                   Slice aidH 0 1 amH (.planned (.struct "Pair")) (encodeInt tInt 17))
@@ -2814,7 +2538,7 @@ theorem heap_pair_adequate :
               (Φ := fun v => iprop(⌜v = .ofInt tInt 17⌝ ∗
                 (PointsTo amP (.declared pPair) (C11.initialDeclaredPtr aidP pPair) pPair (Qp.half 1) (.specified (.ptr pH)) ∗
                  Slice aidH 0 1 amH (.planned (.struct "Pair")) (encodeInt tInt 17))))
-              (.expr am1 (.load (.int tInt))) (.expr am1 (.memberShift (.load pPair (.localAddr 10)) "Pair" "x") [])
+              (.expr am1 (.load (.int tInt))) (.expr am1 (.memberShift (.load pPair (.localAddr 1)) "Pair" "x") [])
             dsimp only [plug, List.nil_append] at hb; iapply hb
             -- Read p->x with 1/2 share of p
             iapply wpΔ_memberShift_ro_sep am1 _ "Pair" "x" pH pX aidH 0 1 amH (.planned (.struct "Pair"))
@@ -2845,7 +2569,7 @@ theorem heap_pair_adequate :
               (Φ := fun v => iprop(⌜v = .ofInt tInt 25⌝ ∗
                 (PointsTo amP (.declared pPair) (C11.initialDeclaredPtr aidP pPair) pPair (Qp.half 1) (.specified (.ptr pH)) ∗
                  Slice aidH 4 1 amH (.planned (.struct "Pair")) (encodeInt tInt 25))))
-              (.expr am1 (.load (.int tInt))) (.expr am1 (.memberShift (.load pPair (.localAddr 10)) "Pair" "y") [])
+              (.expr am1 (.load (.int tInt))) (.expr am1 (.memberShift (.load pPair (.localAddr 1)) "Pair" "y") [])
             dsimp only [plug, List.nil_append] at hb; iapply hb
             iapply wpΔ_memberShift_ro_sep am1 _ "Pair" "y" pH pY aidH 4 1 amH (.planned (.struct "Pair"))
               (encodeInt tInt 25) _ (by rw [hlen25]; omega) hmsY $$ HpR HsY [] []
@@ -2886,10 +2610,12 @@ theorem heap_pair_adequate :
             iintro !>
             iapply wp_term_free am1 _ _
             iintro !>
+            iapply wp_step_det_pure rfl (fun _ _ _ => rfl)
+            iintro !>
             have hbf := C11.IrisLogic.wp_bind_list (s := Iris.Stuckness.NotStuck) (E := ⊤)
               (Φ := fun v => iprop(⌜v = .ofInt tInt (-1) ∨ v = .ofInt tInt 42⌝))
-              [Frame.expr am1 .free, Frame.stmt am1 (.next 1), kOut]
-              (.expr am1 (.load pPair (.localAddr 10)) [])
+              [Frame.expr am1 (.convPtr .void), Frame.expr am1 .free, Frame.stmt am1 (.next 1), kOut]
+              (.expr am1 (.load pPair (.localAddr 1)) [])
             rw [C11.IrisLogic.plugList_expr] at hbf
             dsimp only [Val.ofInt] at hbf ⊢
             iapply hbf
@@ -2897,6 +2623,20 @@ theorem heap_pair_adequate :
             iapply wpΔ_load_ptr_ro am1 amP (.declared pPair) _ pH (.struct "Pair") 1 _ haddrP $$ HpP3
             iintro HpP4
             dsimp only [finish]
+            have hcvVoid : ∀ m, C11.requireLive m aidH = .ok amH →
+                C11.convPtr G.prog.tagEnv m .void pH = .ok pH := by
+              intro m hreq; rw [htag, hpH_eq]
+              simp [C11.convPtr, C11.initialHeapPtr, hreq, C11.resolveDomain, C11.resolvePath, C11.resolvePath.go,
+                show C11.sizeof pairTagEnv (.struct "Pair") = 8 by decide,
+                show C11.alignof pairTagEnv .void = 0 by decide,
+                show C11.isCharacterType .void = false by decide,
+                show C11.typesCompatible (.struct "Pair") .void = false by decide]
+              rfl
+            iapply C11.IrisLogic.wp_step_det_slice (by rw [hlen17]; decide) rfl (fun σ hp _ hreq => by
+              have hcv' := hcvVoid σ.mem hreq
+              simp [stepList, stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr, hp, hcv', finish]
+              rfl) $$ HsX
+            iintro !> HsX
             have hfullH : Slice (GF := C11S) aidH 0 1 amH (.planned (.struct "Pair")) (encodeInt tInt 17) ∗
                 Slice aidH 4 1 amH (.planned (.struct "Pair")) (encodeInt tInt 25) ⊢
                 C11.IrisLogic.FullBlock aidH amH (.planned (.struct "Pair")) := by
@@ -2935,7 +2675,7 @@ theorem heap_pair_adequate :
                 · iexact HsS'
               iapply wp_expr_ro am1 _ [Frame.stmt am1 .ret, kOut]
               iapply wpΔ_load_int_ro am1 amS (.declared (.int tInt)) _ 42 1 _
-                (fun Q => by iintro HQ; iapply wpΔ_localAddr_ro am1 11 heapPairMainFun aidS (.int tInt) hfn1 rfl rfl; isplitr; (ipureintro; rfl); iexact HQ)
+                (fun Q => by iintro HQ; iapply wpΔ_localAddr_ro am1 2 heapPairMainFun aidS (.int tInt) hfn1 rfl rfl; isplitr; (ipureintro; rfl); iexact HQ)
                 $$ HptS
               iintro HptS'
               dsimp only [finish]
@@ -2943,7 +2683,7 @@ theorem heap_pair_adequate :
               iintro !>
               have hofi42 : Val.loaded (.specified (.int tInt 42)) = Val.ofInt tInt 42 := rfl
               rw [hofi42]
-              iapply wp_transfer_pop_slot am1 1 11 aidS [(10, aidP)] [] (.ret (.ofInt tInt 42)) [kOut] heapPairMainFun []
+              iapply wp_transfer_pop_slot am1 1 2 aidS [(1, aidP)] [] (.ret (.ofInt tInt 42)) [kOut] heapPairMainFun []
                 (.int tInt) amS (.declared (.int tInt)) (by omega) hfn1 rfl rfl (Nat.zero_lt_one) $$ HsaS [HptS']
               · unfold PointsTo C11.IrisLogic.FullBlock
                 icases HptS' with ⟨%a', %o', %bs', %⟨hv, hl, _⟩, Hs⟩
@@ -2956,7 +2696,7 @@ theorem heap_pair_adequate :
                 subst o'
                 iexists bs'; isplitr; (ipureintro; rw [hl, hsz4, hszS_eq]); iexact Hs
               · iintro !>
-                iapply wp_transfer_pop_slot ⟨some 0, [⟨1, [(10, aidP)]⟩], []⟩ 1 10 aidP [] [] (.ret (.ofInt tInt 42)) [kOut] heapPairMainFun []
+                iapply wp_transfer_pop_slot ⟨some 0, [⟨1, [(1, aidP)]⟩], []⟩ 1 1 aidP [] [] (.ret (.ofInt tInt 42)) [kOut] heapPairMainFun []
                   pPair amP (.declared pPair) (by omega) hfn1 rfl rfl (Nat.zero_lt_one) $$ HsaP [HpP4]
                 · iapply wpt_ptr_to_fullBlock aidP amP (.struct "Pair") pH hszP8 hszP_eq
                   unfold WritablePointsTo; isplitr; (ipureintro; exact hroP); iexact HpP4
@@ -3007,15 +2747,15 @@ theorem sum_array_spec {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
     sumArrayExFun.scopes[0] [] hfn0 rfl rfl rfl rfl
   iintro !>
   simp only [sumArrayExFun, List.getElem_cons_zero]
-  iapply wp_enterScope_cons ⟨some 0, [], []⟩ 1 10 arr4 [(11, .int tInt)] [] (.block 10) [] (by omega)
+  iapply wp_enterScope_cons ⟨some 0, [], []⟩ 1 1 arr4 [(2, .int tInt)] [] (.block 10) [] (by omega)
   iintro !> %aidA %amA %⟨hdurA, horigA, hszA, halA, hroA⟩ HsaA HsA
   have hszA_eq : amA.size = 16 := by omega
-  iapply wp_enterScope_cons ⟨some 0, [], []⟩ 1 11 (.int tInt) [] [(10, aidA)] (.block 10) [] (by omega)
+  iapply wp_enterScope_cons ⟨some 0, [], []⟩ 1 2 (.int tInt) [] [(1, aidA)] (.block 10) [] (by omega)
   iintro !> %aidT %amT %⟨hdurT, horigT, hszT, halT, hroT⟩ HsaT HsT
   have hszT_eq : amT.size = 4 := by omega
-  iapply wp_enterScope_nil ⟨some 0, [], []⟩ 1 [(11, aidT), (10, aidA)] (.block 10) []
+  iapply wp_enterScope_nil ⟨some 0, [], []⟩ 1 [(2, aidT), (1, aidA)] (.block 10) []
   iintro !>
-  let am1 : Activation := ⟨some 0, [⟨1, [(11, aidT), (10, aidA)]⟩], []⟩
+  let am1 : Activation := ⟨some 0, [⟨1, [(2, aidT), (1, aidA)]⟩], []⟩
   have hfn1 : am1.fn.bind (C11.lookupFunById G.prog) = some sumArrayExFun := by rw [hprog]; rfl
   -- Split 16-byte array Slice into four 4-byte element Slices
   have hsp0 := C11.IrisLogic.Slice_split_at (GF := GF) aidA 0 1 amA (.declared arr4)
@@ -3110,10 +2850,10 @@ theorem sum_array_spec {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
     omega
   have haddrA : ∀ a (hfn : a.fn.bind (C11.lookupFunById G.prog) = some sumArrayExFun)
       (hslot : C11.lookupSlot a 10 = some aidA) Q,
-      Q -∗ C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly ⊤ (.expr a (.localAddr 10) [])
+      Q -∗ C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly ⊤ (.expr a (.localAddr 1) [])
         (fun v => iprop(⌜v = .ofPtr (C11.initialDeclaredPtr aidA arr4)⌝ ∗ Q)) := by
     intro a hfn hslot Q; iintro HQ
-    iapply wpΔ_localAddr_ro a 10 sumArrayExFun aidA arr4 hfn hslot rfl
+    iapply wpΔ_localAddr_ro a 1 sumArrayExFun aidA arr4 hfn hslot rfl
     isplitr; (ipureintro; rfl); iexact HQ
   -- Helper to unpack a WritablePointsTo integer cell back to its raw Slice
   have hunpackInt : ∀ (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState) (p : PtrVal)
@@ -3155,7 +2895,7 @@ theorem sum_array_spec {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
   · iapply slice_unspec4_to_wpt_int aidA amA (.declared arr4) 0 (pElem 0) (hvtaE 0 (by omega)) hroA $$ Hs0
   iapply wp_store_ro_sep am1 amA (.declared arr4) (pElem 0) (.int tInt)
     (.unspecified (.int tInt)) (.specified (.int tInt 10)) (encodeInt tInt 10)
-    (.arrayShift (.arrayDecay (.localAddr 10)) (.val (.ofInt tInt 0))) (.val (.ofInt tInt 10))
+    (.arrayShift (.arrayDecay (.localAddr 1)) (.val (.ofInt tInt 0))) (.val (.ofInt tInt 10))
     [Frame.stmt am1 (.next 9)]
     (Slice aidA 4 1 amA (.declared arr4) (List.replicate 4 .unspec))
     (Slice aidA 8 1 amA (.declared arr4) (List.replicate 4 .unspec))
@@ -3195,7 +2935,7 @@ theorem sum_array_spec {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
     · iapply slice_unspec4_to_wpt_int aidA amA (.declared arr4) 4 (pElem 1) (hvtaE 1 (by omega)) hroA $$ Hs1'
     iapply wp_store_ro_sep am1 amA (.declared arr4) (pElem 1) (.int tInt)
       (.unspecified (.int tInt)) (.specified (.int tInt 20)) (encodeInt tInt 20)
-      (.arrayShift (.arrayDecay (.localAddr 10)) (.val (.ofInt tInt 1))) (.val (.ofInt tInt 20))
+      (.arrayShift (.arrayDecay (.localAddr 1)) (.val (.ofInt tInt 1))) (.val (.ofInt tInt 20))
       [Frame.stmt am1 (.next 8)]
       (Slice aidA 0 1 amA (.declared arr4) (encodeInt tInt 10)) iprop(True)
       (hncE 1) (encodeObj_int_ok G.prog.tagEnv 20 (by decide)) (by rw [hlen20, hsz4])
@@ -3234,7 +2974,7 @@ theorem sum_array_spec {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
       · iapply slice_unspec4_to_wpt_int aidA amA (.declared arr4) 8 (pElem 2) (hvtaE 2 (by omega)) hroA $$ Hs2'
       iapply wp_store_ro_sep am1 amA (.declared arr4) (pElem 2) (.int tInt)
         (.unspecified (.int tInt)) (.specified (.int tInt 30)) (encodeInt tInt 30)
-        (.arrayShift (.arrayDecay (.localAddr 10)) (.val (.ofInt tInt 2))) (.val (.ofInt tInt 30))
+        (.arrayShift (.arrayDecay (.localAddr 1)) (.val (.ofInt tInt 2))) (.val (.ofInt tInt 30))
         [Frame.stmt am1 (.next 7)]
         (Slice aidA 0 1 amA (.declared arr4) (encodeInt tInt 10)) iprop(True)
         (hncE 2) (encodeObj_int_ok G.prog.tagEnv 30 (by decide)) (by rw [hlen30, hsz4])
@@ -3273,7 +3013,7 @@ theorem sum_array_spec {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
         · iapply slice_unspec4_to_wpt_int aidA amA (.declared arr4) 12 (pElem 3) (hvtaE 3 (by omega)) hroA $$ Hs3
         iapply wp_store_ro_sep am1 amA (.declared arr4) (pElem 3) (.int tInt)
           (.unspecified (.int tInt)) (.specified (.int tInt 40)) (encodeInt tInt 40)
-          (.arrayShift (.arrayDecay (.localAddr 10)) (.val (.ofInt tInt 3))) (.val (.ofInt tInt 40))
+          (.arrayShift (.arrayDecay (.localAddr 1)) (.val (.ofInt tInt 3))) (.val (.ofInt tInt 40))
           [Frame.stmt am1 (.next 6)]
           (Slice aidA 0 1 amA (.declared arr4) (encodeInt tInt 10)) iprop(True)
           (hncE 3) (encodeObj_int_ok G.prog.tagEnv 40 (by decide)) (by rw [hlen40, hsz4])
@@ -3306,13 +3046,13 @@ theorem sum_array_spec {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
           -- Block 6: int total = 0;
           iapply wp_transfer_block am1 6 [] sumArrayExFun sumArrayExFun.blocks[6] hfn1 rfl rfl
           iintro !>
-          iapply wp_stmt_init am1 6 3 11 _ [] sumArrayExFun sumArrayExFun.blocks[6] hfn1 rfl rfl
+          iapply wp_stmt_init am1 6 3 2 _ [] sumArrayExFun sumArrayExFun.blocks[6] hfn1 rfl rfl
           iintro !>
           iapply wp_term_val am1 (.ofInt tInt 0) _
           iintro !>
           dsimp only [finish, Val.ofInt]
           have hlen0 : (encodeInt tInt 0).length = 4 := encodeInt_length tInt 0
-          iapply wp_resume_initDecl am1 11 3 sumArrayExFun aidT amT (.int tInt)
+          iapply wp_resume_initDecl am1 2 3 sumArrayExFun aidT amT (.int tInt)
             (List.replicate (C11.sizeof G.prog.tagEnv (.int tInt)) .unspec)
             (encodeInt tInt 0) (.specified (.int tInt 0)) []
             hfn1 rfl rfl (by omega) (by omega) (by omega) hszT_eq.symm
@@ -3323,22 +3063,22 @@ theorem sum_array_spec {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
             sumArrayExFun.scopes[1] [] hfn1 rfl rfl rfl rfl
           iintro !>
           simp only [sumArrayExFun, List.getElem_cons_succ, List.getElem_cons_zero]
-          iapply wp_enterScope_cons am1 3 12 (.int tInt) [] [] (.block 3) [] (by omega)
+          iapply wp_enterScope_cons am1 3 3 (.int tInt) [] [] (.block 3) [] (by omega)
           iintro !> %aidI %amI %⟨hdurI, horigI, hszI, halI, hroI⟩ HsaI HsI
           have hszI_eq : amI.size = 4 := by omega
-          iapply wp_enterScope_nil am1 3 [(12, aidI)] (.block 3) []
+          iapply wp_enterScope_nil am1 3 [(3, aidI)] (.block 3) []
           iintro !>
-          let amLoop : Activation := ⟨some 0, [⟨3, [(12, aidI)]⟩, ⟨1, [(11, aidT), (10, aidA)]⟩], []⟩
+          let amLoop : Activation := ⟨some 0, [⟨3, [(3, aidI)]⟩, ⟨1, [(2, aidT), (1, aidA)]⟩], []⟩
           have hfnL : amLoop.fn.bind (C11.lookupFunById G.prog) = some sumArrayExFun := by rw [hprog]; rfl
           -- Block 3: int i = 0;
           iapply wp_transfer_block amLoop 3 [] sumArrayExFun sumArrayExFun.blocks[3] hfnL rfl rfl
           iintro !>
-          iapply wp_stmt_init amLoop 3 2 12 _ [] sumArrayExFun sumArrayExFun.blocks[3] hfnL rfl rfl
+          iapply wp_stmt_init amLoop 3 2 3 _ [] sumArrayExFun sumArrayExFun.blocks[3] hfnL rfl rfl
           iintro !>
           iapply wp_term_val amLoop (.ofInt tInt 0) _
           iintro !>
           dsimp only [finish, Val.ofInt]
-          iapply wp_resume_initDecl amLoop 12 2 sumArrayExFun aidI amI (.int tInt)
+          iapply wp_resume_initDecl amLoop 3 2 sumArrayExFun aidI amI (.int tInt)
             (List.replicate (C11.sizeof G.prog.tagEnv (.int tInt)) .unspec)
             (encodeInt tInt 0) (.specified (.int tInt 0)) []
             hfnL rfl rfl (by omega) (by omega) (by omega) hszI_eq.symm
@@ -3459,7 +3199,7 @@ theorem sum_array_spec {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
                   simp only [sumArrayExFun, List.getElem_cons_succ, List.getElem_cons_zero]
                   iapply wp_enterScope_nil amLoop 2 [] (.block 5) []
                   iintro !>
-                  let amBody : Activation := ⟨some 0, [⟨2, []⟩, ⟨3, [(12, aidI)]⟩, ⟨1, [(11, aidT), (10, aidA)]⟩], []⟩
+                  let amBody : Activation := ⟨some 0, [⟨2, []⟩, ⟨3, [(3, aidI)]⟩, ⟨1, [(2, aidT), (1, aidA)]⟩], []⟩
                   have hfnB : amBody.fn.bind (C11.lookupFunById G.prog) = some sumArrayExFun := by rw [hprog]; rfl
                   iapply wp_transfer_block amBody 5 [] sumArrayExFun sumArrayExFun.blocks[5] hfnB rfl rfl
                   iintro !>
@@ -3482,9 +3222,9 @@ theorem sum_array_spec {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
                   iapply wp_store_self_ro amBody amT (.declared (.int tInt)) pT (.int tInt)
                     (.specified (.int tInt (sumFirst k))) (.specified (.int tInt (sumFirst (k + 1))))
                     (encodeInt tInt (sumFirst (k + 1)))
-                    (.localAddr 11)
-                    (.binOp .add tInt (.load (.int tInt) (.localAddr 11))
-                      (.load (.int tInt) (.arrayShift (.arrayDecay (.localAddr 10)) (.load (.int tInt) (.localAddr 12)))))
+                    (.localAddr 2)
+                    (.binOp .add tInt (.load (.int tInt) (.localAddr 2))
+                      (.load (.int tInt) (.arrayShift (.arrayDecay (.localAddr 1)) (.load (.int tInt) (.localAddr 3)))))
                     [Frame.stmt amBody (.next 4)]
                     iprop(Slice aidA 0 1 amA (.declared arr4) (encodeInt tInt 10) ∗
                           Slice aidA 4 1 amA (.declared arr4) (encodeInt tInt 20) ∗
@@ -3526,7 +3266,7 @@ theorem sum_array_spec {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
                            Slice aidA 8 1 amA (.declared arr4) (encodeInt tInt 30) ∗
                            Slice aidA 12 1 amA (.declared arr4) (encodeInt tInt 40) ∗
                            WritablePointsTo amI (.declared (.int tInt)) pI (.int tInt) 1 (.specified (.int tInt (Int.ofNat k))))))
-                        (.expr amBody (.load (.int tInt))) (.expr amBody (.arrayShift (.arrayDecay (.localAddr 10)) (.load (.int tInt) (.localAddr 12))) [])
+                        (.expr amBody (.load (.int tInt))) (.expr amBody (.arrayShift (.arrayDecay (.localAddr 1)) (.load (.int tInt) (.localAddr 3))) [])
                       dsimp only [plug, List.nil_append] at hbl; iapply hbl
                       -- Split Hs0 into two halves so arrayDecay and arrayShift have witness independent of element k
                       have hsm0 := (C11.IrisLogic.Slice_split_merge aidA 0 amA (.declared arr4) (encodeInt tInt 10) (Qp.half 1) (Qp.half 1))
@@ -3595,7 +3335,7 @@ theorem sum_array_spec {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
                   · iintro ⟨Hs0, Hs1, Hs2, Hs3, HwI'⟩ HwT1
                     dsimp only [finish]; iapply wp_resume_stmt_next; iintro !>
                     -- Transfer to block 4 (pops empty scope 2)
-                    iapply wp_transfer_pop_empty amBody 2 [⟨3, [(12, aidI)]⟩, ⟨1, [(11, aidT), (10, aidA)]⟩] (.block 4) [] sumArrayExFun
+                    iapply wp_transfer_pop_empty amBody 2 [⟨3, [(3, aidI)]⟩, ⟨1, [(2, aidT), (1, aidA)]⟩] (.block 4) [] sumArrayExFun
                       [1, 3] hfnB rfl rfl (by simp [amBody, C11.Activation.scopePath, C11.commonPrefixLen])
                     iintro !>
                     iapply wp_transfer_block amLoop 4 [] sumArrayExFun sumArrayExFun.blocks[4] hfnL rfl rfl
@@ -3612,7 +3352,7 @@ theorem sum_array_spec {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
                     iapply wp_store_self_ro amLoop amI (.declared (.int tInt)) pI (.int tInt)
                       (.specified (.int tInt (Int.ofNat k))) (.specified (.int tInt (Int.ofNat (k + 1))))
                       (encodeInt tInt (Int.ofNat (k + 1)))
-                      (.localAddr 12) (.binOp .add tInt (.load (.int tInt) (.localAddr 12)) (.val (.ofInt tInt 1)))
+                      (.localAddr 3) (.binOp .add tInt (.load (.int tInt) (.localAddr 3)) (.val (.ofInt tInt 1)))
                       [Frame.stmt amLoop (.next 2)] iprop(True)
                       hncI (encodeObj_int_ok G.prog.tagEnv (Int.ofNat (k + 1)) hk1_ir)
                       (by rw [encodeInt_length, htag]; decide)
@@ -3652,7 +3392,7 @@ theorem sum_array_spec {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
                   iapply wp_resume_branch_false amLoop 5 1 (.ofInt tInt 0) [] (fun _ => rfl)
                   iintro !>
                   -- Transfer to block 1: pop scope 3 (aidI)
-                  iapply wp_transfer_pop_slot amLoop 3 12 aidI [] [⟨1, [(11, aidT), (10, aidA)]⟩]
+                  iapply wp_transfer_pop_slot amLoop 3 3 aidI [] [⟨1, [(2, aidT), (1, aidA)]⟩]
                     (.block 1) [] sumArrayExFun [1]
                     (.int tInt) amI (.declared (.int tInt)) (by omega) hfnL rfl rfl
                     (by simp [amLoop, C11.Activation.scopePath, C11.commonPrefixLen])
@@ -3662,8 +3402,8 @@ theorem sum_array_spec {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
                     obtain ⟨rfl, rfl⟩ := hlocI a' o' hv
                     iexists bs'; isplitr; (ipureintro; rw [hl, hsz4, hszI_eq]); iexact Hs
                   · iintro !>
-                    iapply wp_transfer_pop_empty ⟨some 0, [⟨3, []⟩, ⟨1, [(11, aidT), (10, aidA)]⟩], []⟩
-                      3 [⟨1, [(11, aidT), (10, aidA)]⟩] (.block 1) [] sumArrayExFun [1]
+                    iapply wp_transfer_pop_empty ⟨some 0, [⟨3, []⟩, ⟨1, [(2, aidT), (1, aidA)]⟩], []⟩
+                      3 [⟨1, [(2, aidT), (1, aidA)]⟩] (.block 1) [] sumArrayExFun [1]
                       hfnL rfl rfl (by simp [C11.Activation.scopePath, C11.commonPrefixLen])
                     iintro !>
                     -- Block 1: return total (= 100)
@@ -3684,7 +3424,7 @@ theorem sum_array_spec {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
                     have hofi100 : Val.loaded (.specified (.int tInt 100)) = Val.ofInt tInt 100 := rfl
                     rw [hofi100]
                     -- Pop scope 1: aidT then aidA (merging 4 slices back into FullBlock)
-                    iapply wp_transfer_pop_slot am1 1 11 aidT [(10, aidA)] [] (.ret (.ofInt tInt 100)) []
+                    iapply wp_transfer_pop_slot am1 1 2 aidT [(1, aidA)] [] (.ret (.ofInt tInt 100)) []
                       sumArrayExFun [] (.int tInt) amT (.declared (.int tInt)) (by omega) hfn1 rfl rfl Nat.zero_lt_one
                       $$ HsaT [HpT']
                     · unfold PointsTo C11.IrisLogic.FullBlock
@@ -3692,7 +3432,7 @@ theorem sum_array_spec {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
                       obtain ⟨rfl, rfl⟩ := hlocT a' o' hv
                       iexists bs'; isplitr; (ipureintro; rw [hl, hsz4, hszT_eq]); iexact Hs
                     · iintro !>
-                      iapply wp_transfer_pop_slot ⟨some 0, [⟨1, [(10, aidA)]⟩], []⟩ 1 10 aidA [] []
+                      iapply wp_transfer_pop_slot ⟨some 0, [⟨1, [(1, aidA)]⟩], []⟩ 1 1 aidA [] []
                         (.ret (.ofInt tInt 100)) [] sumArrayExFun [] arr4 amA (.declared arr4)
                         (by omega) hfn1 rfl rfl Nat.zero_lt_one $$ HsaA [Hs0 Hs1 Hs2 Hs3]
                       · unfold C11.IrisLogic.FullBlock
@@ -3793,26 +3533,26 @@ theorem sum_array_adequate (cfg : Config) (σ0 : State)
     iapply wp_val
     ipureintro; rfl
 
-end C11.Examples
+end Examples.Basic
 
-#print axioms C11.Examples.lower_absDiff_eq
-#print axioms C11.Examples.lower_swapInts_eq
-#print axioms C11.Examples.lower_heapPair_eq
-#print axioms C11.Examples.lower_sumArrayEx_eq
-#print axioms C11.Examples.lower_strictAliasBug_eq
-#print axioms C11.Examples.lower_unseqRaceBug_eq
-#print axioms C11.Examples.absDiffProg_wf
-#print axioms C11.Examples.swapIntsProg_wf
-#print axioms C11.Examples.heapPairProg_wf
-#print axioms C11.Examples.sumArrayExProg_wf
-#print axioms C11.Examples.strictAliasBugProg_wf
-#print axioms C11.Examples.unseqRaceBugProg_wf
-#print axioms C11.Examples.abs_diff_spec
-#print axioms C11.Examples.abs_diff_adequate
-#print axioms C11.Examples.swap_spec
-#print axioms C11.Examples.swap_ints_adequate
-#print axioms C11.Examples.heap_pair_adequate
-#print axioms C11.Examples.sum_array_spec
-#print axioms C11.Examples.sum_array_adequate
-#print axioms C11.Examples.strict_alias_bug_not_adequate
-#print axioms C11.Examples.unseq_race_bug_not_adequate
+#print axioms Examples.Basic.lower_absDiff_eq
+#print axioms Examples.Basic.lower_swapInts_eq
+#print axioms Examples.Basic.lower_heapPair_eq
+#print axioms Examples.Basic.lower_sumArrayEx_eq
+#print axioms Examples.Basic.lower_strictAliasBug_eq
+#print axioms Examples.Basic.lower_unseqRaceBug_eq
+#print axioms Examples.Basic.absDiffProg_wf
+#print axioms Examples.Basic.swapIntsProg_wf
+#print axioms Examples.Basic.heapPairProg_wf
+#print axioms Examples.Basic.sumArrayExProg_wf
+#print axioms Examples.Basic.strictAliasBugProg_wf
+#print axioms Examples.Basic.unseqRaceBugProg_wf
+#print axioms Examples.Basic.abs_diff_spec
+#print axioms Examples.Basic.abs_diff_adequate
+#print axioms Examples.Basic.swap_spec
+#print axioms Examples.Basic.swap_ints_adequate
+#print axioms Examples.Basic.heap_pair_adequate
+#print axioms Examples.Basic.sum_array_spec
+#print axioms Examples.Basic.sum_array_adequate
+#print axioms Examples.Basic.strict_alias_bug_not_adequate
+#print axioms Examples.Basic.unseq_race_bug_not_adequate

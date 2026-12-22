@@ -1,6 +1,6 @@
 name = "c11-iris"
 version = "0.1.0"
-defaultTargets = ["C11Iris", "c11-check"]
+defaultTargets = ["C11Iris", "Tests", "Examples", "c11-check"]
 
 [[require]]
 name = "iris"
@@ -15,9 +15,17 @@ globs = ["C11.+"]
 [[lean_lib]]
 name = "C11Iris"
 
+[[lean_lib]]
+name = "Tests"
+globs = ["Tests.+"]
+
+[[lean_lib]]
+name = "Examples"
+globs = ["Examples.+"]
+
 [[lean_exe]]
 name = "c11-check"
-root = "C11.CLI"
+root = "CLI"
 
 [[lean_lib]]
 name = "Learn"
