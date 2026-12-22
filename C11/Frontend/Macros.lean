@@ -477,37 +477,147 @@ def formatProgramCFG (prog : Program) : String :=
     String.intercalate "\n" ([s!"  fn[{idx}] {f.name} (entry=bb{f.entry}, params={reprStr f.params}):"] ++ scs ++ blks))
   String.intercalate "\n" ([header] ++ tags ++ globs ++ funs)
 
+/-!
+# Persistent Environment Registry for `#c11_load_c` / `#c11_c` Programs
+
+Stores declaration names (never local `Expr`s) for lowered C11 programs so
+tactics can construct `lookupFunById` / `lookupFunByName` proofs directly from
+`hp : G.prog = P` without unfolding `Program` or `FunDef`.
+-/
+
+/-- Metadata for one lowered C function inside a registered `C11.Program`. -/
+structure C11FunInfo where
+  funName     : String
+  funIdx      : Nat
+  fnConst     : Name
+  byIdThm     : Name
+  lookupThm   : Name
+  entryConst  : Name
+  deriving Inhabited, Repr
+
+/-- Metadata for a lowered `C11.Program` emitted by `emitLoweredProgram`. -/
+structure C11ProgInfo where
+  progConst   : Name
+  tagEnvConst : Name
+  funs        : Array C11FunInfo
+  deriving Inhabited, Repr
+
+initialize c11ProgExt : SimplePersistentEnvExtension C11ProgInfo (NameMap C11ProgInfo) ←
+  registerSimplePersistentEnvExtension {
+    addImportedFn := fun imported =>
+      imported.foldl (init := {}) fun m entries =>
+        entries.foldl (init := m) fun m' info => m'.insert info.progConst info
+    addEntryFn := fun m info => m.insert info.progConst info
+  }
+
+/-- Look up registered metadata for a `C11.Program` constant name. -/
+def findC11ProgInfo? (env : Environment) (progConst : Name) : Option C11ProgInfo :=
+  (c11ProgExt.getState env).find? progConst
+
+/-- Look up a specific function inside a registered `C11.Program` by `FunId`. -/
+def findC11FunById? (env : Environment) (progConst : Name) (fid : Nat) : Option C11FunInfo := do
+  let info ← findC11ProgInfo? env progConst
+  info.funs.find? (·.funIdx == fid)
+
+/-- Look up a specific function inside a registered `C11.Program` by C function name. -/
+def findC11FunByName? (env : Environment) (progConst : Name) (fname : String) : Option C11FunInfo := do
+  let info ← findC11ProgInfo? env progConst
+  info.funs.find? (·.funName == fname)
+
+def qProgramWithRefs (tagEnvRef : Lean.Term) (globals : List GlobalDef)
+    (fnRefs : List Lean.Term) : MacroM Lean.Term := do
+  `({ tagEnv := $tagEnvRef, globals := $(← qList qGlobalDef globals), funs := [$fnRefs.toArray,*] : C11.Program })
+
 def mkSubIdent (base : Ident) (suffix : String) : Ident :=
   mkIdent (Name.mkSimple s!"{base.getId.getString!}{suffix}")
 
-/-- Run `C11.Frontend.lower` on `tu` and emit `<base>_tu`, `<base>`,
-    `<base>_fn_<f>`, `<base>_lookup_<f>`, `<base>_lower`, and `<base>_wf`. -/
+/-- Run `C11.Frontend.lower` on `tu` and emit named `<base>_tagEnv`, `<base>_fn_<f>`,
+    `<base>` (referencing the named constants without duplicating CFGs),
+    `<base>_lookup_<f>`, `<base>_byId_<f>`, `<base>_entry_<f>`, `<base>_lower`,
+    and `<base>_wf`. Also registers metadata in `c11ProgExt`. -/
 def emitLoweredProgram (base : Ident) (tu : RawTU) (printCfg : Bool) : CommandElabM Unit := do
   match C11.Frontend.lower tu with
   | .error diag => throwError s!"c11 lowering failed: {diag}"
   | .ok prog =>
+    let currNs ← getCurrNamespace
+    let qualify := fun (id : Ident) =>
+      if currNs.isAnonymous then id.getId else currNs ++ id.getId
     let tuTerm ← liftMacroM <| qRawTU tu
-    let progTerm ← liftMacroM <| qProgram prog
     let baseT : Lean.Term := mkIdent base.getId
     let tuD := mkSubIdent base "_tu"
     let tuT : Lean.Term := mkIdent tuD.getId
+    let tagEnvD := mkSubIdent base "_tagEnv"
+    let tagEnvT : Lean.Term := mkIdent tagEnvD.getId
     let lowerD := mkSubIdent base "_lower"
     let lowerT : Lean.Term := mkIdent lowerD.getId
     let wfD := mkSubIdent base "_wf"
+    -- 1. Emit RawTU and TagEnv
     elabCommand (← `(def $tuD : C11.Frontend.RawTU := $tuTerm))
-    elabCommand (← `(def $base : C11.Program := $progTerm))
+    let tagEnvTerm ← liftMacroM <| qList (qPair qStr qTagDef) prog.tagEnv
+    elabCommand (← `(def $tagEnvD : C11.TagEnv := $tagEnvTerm))
+    -- 2. Emit each FunDef ONCE before building Program
+    let mut fnRefs : List Lean.Term := []
+    let mut funMeta : Array (FunDef × Nat × Ident × Ident × Ident × Ident) := #[]
     for (f, idx) in prog.funs.zipIdx do
       let fnD := mkSubIdent base s!"_fn_{f.name}"
       let fnT : Lean.Term := mkIdent fnD.getId
       let lkD := mkSubIdent base s!"_lookup_{f.name}"
+      let byIdD := mkSubIdent base s!"_byId_{f.name}"
+      let entryD := mkSubIdent base s!"_entry_{f.name}"
       let fTerm ← liftMacroM <| qFunDef f
+      elabCommand (← `(def $fnD : C11.FunDef := $fTerm))
+      fnRefs := fnRefs ++ [fnT]
+      funMeta := funMeta.push (f, idx, fnD, lkD, byIdD, entryD)
+    -- 3. Emit Program referencing the named constants (no CFG duplication!)
+    let progTerm ← liftMacroM <| qProgramWithRefs tagEnvT prog.globals fnRefs
+    elabCommand (← `(def $base : C11.Program := $progTerm))
+    -- 4. Emit lookup / byId / compact entry abbrevs and register in c11ProgExt
+    let mut funInfos : Array C11FunInfo := #[]
+    for (f, idx, fnD, lkD, byIdD, entryD) in funMeta do
+      let fnT : Lean.Term := mkIdent fnD.getId
       let fStr ← liftMacroM <| qStr f.name
       let idxLit := Syntax.mkNatLit idx
-      elabCommand (← `(def $fnD : C11.FunDef := $fTerm))
       elabCommand (← `(theorem $lkD : C11.lookupFunByName $baseT $fStr = some ($idxLit, $fnT) := rfl))
+      elabCommand (← `(theorem $byIdD : C11.lookupFunById $baseT $idxLit = some $fnT := rfl))
+      -- Build compact entry abbreviation: `abbrev P_entry_f (a0 ... : C11.Val) : C11.ExecExpr := .bindParams ...`
+      let entryLit := Syntax.mkNatLit f.entry
+      let cpTerm ← liftMacroM <| qList qNat f.constParams
+      let mut argIds : Array (TSyntax `term) := #[]
+      let mut paramTuples : List Lean.Term := []
+      for ((did, ty), pIdx) in f.params.zipIdx do
+        let argId := mkIdent (Name.mkSimple s!"arg{pIdx}")
+        argIds := argIds.push argId
+        let didLit := Syntax.mkNatLit did
+        let tyTerm ← liftMacroM <| qCType ty
+        let tup ← `(($didLit, $tyTerm, $argId))
+        paramTuples := paramTuples ++ [tup]
+      let paramsListTerm ← `([$paramTuples.toArray,*])
+      let body ← `(C11.ExecExpr.bindParams $idxLit $paramsListTerm [] $entryLit [] $cpTerm)
+      if argIds.isEmpty then
+        elabCommand (← `(abbrev $entryD : C11.ExecExpr := $body))
+      else
+        let mut sigTy ← `(C11.ExecExpr)
+        for _ in f.params do
+          sigTy ← `(C11.Val → $sigTy)
+        let lamBody ← `(fun $argIds* => $body)
+        elabCommand (← `(abbrev $entryD : $sigTy := $lamBody))
+      funInfos := funInfos.push {
+        funName := f.name
+        funIdx := idx
+        fnConst := qualify fnD
+        byIdThm := qualify byIdD
+        lookupThm := qualify lkD
+        entryConst := qualify entryD
+      }
+    -- 5. Kernel-checked lowering and WF proofs
     elabCommand (← `(set_option maxHeartbeats 1000000 in
       theorem $lowerD : C11.Frontend.lower $tuT = .ok $baseT := rfl))
     elabCommand (← `(theorem $wfD : C11.Frontend.ProgramWF $baseT := C11.Frontend.lower_ok_wf $lowerT))
+    modifyEnv fun env => c11ProgExt.addEntry env {
+      progConst := qualify base
+      tagEnvConst := qualify tagEnvD
+      funs := funInfos
+    }
     if printCfg then
       logInfo (formatProgramCFG prog)
 

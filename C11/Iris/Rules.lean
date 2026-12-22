@@ -2190,41 +2190,43 @@ theorem wp_resume_stmt_ret (a : Activation) (v : Val) (ks : List Frame) :
   wp_step_det_pure rfl (fun _ _ _ => rfl)
 
 theorem wp_enterScope_nil (a : Activation) (sid : ScopeId) (created : List (DeclId × AllocId))
-    (dst : Target) (ks : List Frame) :
+    (dst : Target) (ks : List Frame) (constDecls : List DeclId := []) :
     ▷ WP (ExecExpr.transfer { a with scopes := ⟨sid, created⟩ :: a.scopes } dst ks) @ s; E {{ Φ }} ⊢
-      WP (ExecExpr.enterScope a sid [] created dst ks) @ s; E {{ Φ }} :=
+      WP (ExecExpr.enterScope a sid [] created dst ks constDecls) @ s; E {{ Φ }} :=
   wp_step_det_pure rfl (fun _ _ _ => rfl)
 
 theorem wp_enterScope_cons (a : Activation) (sid : ScopeId) (did : DeclId) (τ : CType)
     (rest : List (DeclId × CType)) (created : List (DeclId × AllocId))
     (dst : Target) (ks : List Frame)
-    (hsz : sizeof G.prog.tagEnv τ > 0) :
+    (hsz : sizeof G.prog.tagEnv τ > 0)
+    (constDecls : List DeclId := []) :
     ▷ (∀ (aid : AllocId) (am : AllocMeta),
         ⌜am.duration = .automatic ∧ am.origin = .declared τ ∧
          am.size = sizeof G.prog.tagEnv τ ∧ am.align = max 1 (alignof G.prog.tagEnv τ) ∧
-         am.readOnly = false⌝ -∗
+         am.readOnly = constDecls.contains did⌝ -∗
         stackAlloc (GF := GF) (initialDeclaredPtr aid τ) τ -∗
         Slice (GF := GF) aid 0 1 am (.declared τ) (List.replicate (sizeof G.prog.tagEnv τ) .unspec) -∗
-        WP (ExecExpr.enterScope a sid rest ((did, aid) :: created) dst ks) @ s; E {{ Φ }}) -∗
-    WP (ExecExpr.enterScope a sid ((did, τ) :: rest) created dst ks) @ s; E {{ Φ }} := by
+        WP (ExecExpr.enterScope a sid rest ((did, aid) :: created) dst ks constDecls) @ s; E {{ Φ }}) -∗
+    WP (ExecExpr.enterScope a sid ((did, τ) :: rest) created dst ks constDecls) @ s; E {{ Φ }} := by
   iintro Hcont
   iapply wp_lift_step rfl
   iintro %σ₁ %ns %obs %obs' %nt Hσ
   icases (c11StateInterp_unfold σ₁ ns (obs ++ obs') nt).mp $$ Hσ with ⟨Hh, Hi, Hl, Ha, He, %⟨hwf, hp, hc⟩⟩
   let aid : AllocId := .stack σ₁.mem.nextStack
+  let ro := constDecls.contains did
   let am : AllocMeta := {
     duration := .automatic, origin := .declared τ,
-    size := sizeof G.prog.tagEnv τ, align := max 1 (alignof G.prog.tagEnv τ), readOnly := false }
+    size := sizeof G.prog.tagEnv τ, align := max 1 (alignof G.prog.tagEnv τ), readOnly := ro }
   let mem' : MemState := { σ₁.mem with
     heap := writeBytesToHeap σ₁.mem.heap aid 0 (List.replicate (sizeof G.prog.tagEnv τ) .unspec)
     info := σ₁.mem.info.insert aid am
     life := σ₁.mem.life.insert aid .live
     effective := σ₁.mem.effective.insert aid (.declared τ)
     nextStack := σ₁.mem.nextStack + 1 }
-  have hcr : createStack σ₁.prog.tagEnv σ₁.mem τ = .ok (aid, initialDeclaredPtr aid τ, mem') := by
+  have hcr : createStack σ₁.prog.tagEnv σ₁.mem τ ro = .ok (aid, initialDeclaredPtr aid τ, mem') := by
     rw [hp]
     simp [createStack, show (sizeof G.prog.tagEnv τ == 0) = false from by
-      cases h : sizeof G.prog.tagEnv τ <;> simp_all, aid, am, mem']
+      cases h : sizeof G.prog.tagEnv τ <;> simp_all, aid, am, mem', ro]
   have hfresh : σ₁.mem.info.get? aid = none := by
     cases hg : σ₁.mem.info.get? aid with
     | none => rfl
@@ -2232,15 +2234,18 @@ theorem wp_enterScope_cons (a : Activation) (sid : ScopeId) (did : DeclId) (τ :
       have hlt := hwf.counters_fresh aid (by rw [hg]; rfl)
       simp [aid, C11.allocLtCounters] at hlt
   have hwf' : MemWF G.prog.tagEnv mem' := MemWF_createStack hwf (by rw [← hp]; exact hcr)
-  have hstep : stepList (.enterScope a sid ((did, τ) :: rest) created dst ks) σ₁ =
-      [(.enterScope a sid rest ((did, aid) :: created) dst ks, { σ₁ with mem := mem' })] := by
-    simp [stepList, stepsTagged, hcr]
+  have hstep : stepList (.enterScope a sid ((did, τ) :: rest) created dst ks constDecls) σ₁ =
+      [(.enterScope a sid rest ((did, aid) :: created) dst ks constDecls, { σ₁ with mem := mem' })] := by
+    simp only [stepList, stepsTagged]
+    rw [show createStack σ₁.prog.tagEnv σ₁.mem τ (constDecls.contains did) =
+        .ok (aid, initialDeclaredPtr aid τ, mem') from hcr]
+    simp
   iapply fupd_mask_intro Std.LawfulSet.empty_subset
   iintro Hclose
   isplit
   · ipureintro
     cases s <;> simp only [Stuckness.MaybeReducible]
-    exact ⟨[], .enterScope a sid rest ((did, aid) :: created) dst ks, { σ₁ with mem := mem' }, [],
+    exact ⟨[], .enterScope a sid rest ((did, aid) :: created) dst ks constDecls, { σ₁ with mem := mem' }, [],
       by change _ ∈ stepList _ _; rw [hstep]; simp⟩
   iintro !> %e₂ %σ₂ %eₜ %hs _Hcred
   cases obs with
@@ -2263,7 +2268,7 @@ theorem wp_enterScope_cons (a : Activation) (sid : ScopeId) (did : DeclId) (τ :
       · isplitl [Hcont Hlife Hslice]
         · unfold Slice; icases Hslice with ⟨#Hinfo, Hbs, Hacc, Heff⟩
           iapply Hcont $$ %aid %am %⟨rfl, rfl, rfl, rfl, rfl⟩ [Hlife] [Hbs Hacc Heff]
-          · unfold stackAlloc; iexists aid, am; isplitr; · ipureintro; exact ⟨rfl, rfl, rfl, rfl⟩
+          · unfold stackAlloc; iexists aid, am; isplitr; · ipureintro; exact ⟨rfl, rfl, rfl⟩
             · iframe Hinfo Hlife
           · iframe Hinfo Hbs Hacc Heff
         · simp only [BigOpL.bigOpL_nil]; itrivial
@@ -2325,7 +2330,7 @@ theorem wp_transfer_pop_slot (a : Activation) (sid : ScopeId) (did : DeclId) (ai
     WP (ExecExpr.transfer a dst ks) @ s; E {{ Φ }} := by
   iintro Hsa Hfb Hcont
   unfold stackAlloc
-  icases Hsa with ⟨%aid', %am', %⟨hp', hdur, _, _⟩, #Hinfo', Hlife⟩
+  icases Hsa with ⟨%aid', %am', %⟨hp', hdur, _⟩, #Hinfo', Hlife⟩
   unfold FullBlock
   icases Hfb with ⟨%bs, %hlen, Hslice⟩
   unfold Slice
@@ -2406,7 +2411,7 @@ theorem wp_transfer_ret_param (a : Activation) (did : DeclId) (aid : AllocId)
     WP (ExecExpr.transfer a (.ret v) ks) @ s; E {{ Φ }} := by
   iintro Hsa Hfb Hcont
   unfold stackAlloc
-  icases Hsa with ⟨%aid', %am', %⟨hp', hdur, _, _⟩, #Hinfo', Hlife⟩
+  icases Hsa with ⟨%aid', %am', %⟨hp', hdur, _⟩, #Hinfo', Hlife⟩
   unfold FullBlock
   icases Hfb with ⟨%bs, %hlen, Hslice⟩
   unfold Slice
@@ -2498,7 +2503,8 @@ theorem wp_bindParams_cons (fid : FunId) (did : DeclId) (τ : CType) (v : Val) (
     (hlen_new : newBs.length = sizeof G.prog.tagEnv τ) :
     ▷ (∀ (aid : AllocId) (am : AllocMeta),
         ⌜am.duration = .automatic ∧ am.origin = .declared τ ∧
-         am.size = sizeof G.prog.tagEnv τ ∧ am.readOnly = constParams.contains did⌝ -∗
+         am.size = sizeof G.prog.tagEnv τ ∧ am.align = max 1 (alignof G.prog.tagEnv τ) ∧
+         am.readOnly = constParams.contains did⌝ -∗
         allocInfo (GF := GF) aid am -∗
         lifePts (GF := GF) aid (.own 1) .live -∗
         Slice (GF := GF) aid 0 1 am (.declared τ) newBs -∗
@@ -2609,7 +2615,7 @@ theorem wp_bindParams_cons (fid : FunId) (did : DeclId) (τ : CType) (v : Val) (
         ipureintro; exact ⟨hwf2, hp, hc⟩
       · isplitl [Hcont Hlife Hslice2]
         · unfold Slice; icases Hslice2 with ⟨#Hinfo, Hbs, Hacc, Heff⟩
-          iapply Hcont $$ %aid %am %⟨rfl, rfl, rfl, rfl⟩ Hinfo Hlife [Hbs Hacc Heff]
+          iapply Hcont $$ %aid %am %⟨rfl, rfl, rfl, rfl, rfl⟩ Hinfo Hlife [Hbs Hacc Heff]
           iframe Hinfo Hbs Hacc Heff
         · simp only [BigOpL.bigOpL_nil]; itrivial
 
@@ -2638,19 +2644,28 @@ theorem wp_call_direct (a : Activation) (name : String) (fid : FunId) (fdef : Fu
   wp_step_det_pure rfl (fun σ hp _ => by
     simp [stepList, stepsTagged, stepResumeExpr, launchCall, valAsPtr?, Val.ofPtr, hp, hlk, hsig, hnp])
 
-/-- Structured CFG block-invariant rule (via Löb induction): handles loops,
-    mutual `goto`, and arbitrary CFG back-edges. -/
-theorem wp_cfg_invariants (I : BlockId → Activation → IProp GF)
+/-- Structured CFG block-invariant rule (via Löb induction) with arbitrary
+    continuation frame stack `ks`. -/
+theorem wp_cfg_invariants_ks (ks : List Frame) (I : BlockId → Activation → IProp GF)
     (hstep : ∀ pc a,
-      (∀ pc' a', ▷ (I pc' a' -∗ WP (ExecExpr.stmt a' pc' []) @ s; E {{ Φ }})) -∗
-      I pc a -∗ WP (ExecExpr.stmt a pc []) @ s; E {{ Φ }}) :
-    ∀ pc a, I pc a ⊢ WP (ExecExpr.stmt a pc []) @ s; E {{ Φ }} := by
+      (∀ pc' a', ▷ (I pc' a' -∗ WP (ExecExpr.stmt a' pc' ks) @ s; E {{ Φ }})) -∗
+      I pc a -∗ WP (ExecExpr.stmt a pc ks) @ s; E {{ Φ }}) :
+    ∀ pc a, I pc a ⊢ WP (ExecExpr.stmt a pc ks) @ s; E {{ Φ }} := by
   intro pc a
   iintro HI
   iloeb as IH generalizing %pc %a
   iapply hstep pc a $$ [] HI
   iintro %pc' %a' !> HI'
   iapply IH $$ HI'
+
+/-- Structured CFG block-invariant rule (via Löb induction): handles loops,
+    mutual `goto`, and arbitrary CFG back-edges. -/
+theorem wp_cfg_invariants (I : BlockId → Activation → IProp GF)
+    (hstep : ∀ pc a,
+      (∀ pc' a', ▷ (I pc' a' -∗ WP (ExecExpr.stmt a' pc' []) @ s; E {{ Φ }})) -∗
+      I pc a -∗ WP (ExecExpr.stmt a pc []) @ s; E {{ Φ }}) :
+    ∀ pc a, I pc a ⊢ WP (ExecExpr.stmt a pc []) @ s; E {{ Φ }} :=
+  wp_cfg_invariants_ks [] I hstep
 
 -- =========================================================================
 -- Section 5: Monitored `WPΔ`, Erasure & `wp_unseq` Independence Rule
@@ -3650,6 +3665,62 @@ theorem wp_unseq_store {δ1 δ2 : Bound} {e1 e2 : ExecExpr} {a : Activation} {τ
       WP (ExecExpr.unseq (.val v1) (.val v2) hl hr [] pl pr (some (a, τ))) @ Stuckness.NotStuck; E {{ Ψ }}) -∗
     WP (ExecExpr.unseq e1 e2 .empty .empty [] .empty .empty (some (a, τ))) @ Stuckness.NotStuck; E {{ Ψ }} :=
   wp_unseq_store_gen hInd (fpWithin_empty δ1) (fpWithin_empty δ2) (fpWithin_empty δ1) (fpWithin_empty δ2) hcall
+
+/-- Read-only store-join adapter: when both operands had read-only pending footprints,
+    the `unseq` store join has the exact same `stepList` as `resume (storeJoin τ .empty)`
+    in every state, letting ordinary `WP` reuse `wp_store_compat` / `wp_store_establish`. -/
+theorem wp_ro_store_join
+    (a : Activation) (τ : CType) (p : PtrVal) (v : LoadedVal)
+    (hl hr pl pr : Footprint) (ks : List Frame)
+    (hlft : fpWithin pl Bound.readOnly)
+    (hrgt : fpWithin pr Bound.readOnly) :
+    WP (ExecExpr.resume (.expr a (.storeJoin τ .empty)) (.tuple [.ofPtr p, .loaded v]) ks) @ s; E {{ Φ }} ⊢
+    WP (ExecExpr.unseq (.val (.ofPtr p)) (.val (.loaded v)) hl hr ks pl pr (some (a, τ))) @ s; E {{ Φ }} := by
+  let e1 : ExecExpr := .unseq (.val (.ofPtr p)) (.val (.loaded v)) hl hr ks pl pr (some (a, τ))
+  let e2 : ExecExpr := .resume (.expr a (.storeJoin τ .empty)) (.tuple [.ofPtr p, .loaded v]) ks
+  have hpw1 : pl.writes = [] := fpWithin_readOnly_writes_nil hlft
+  have hpw2 : pr.writes = [] := fpWithin_readOnly_writes_nil hrgt
+  have hstepEq : ∀ σ : State, stepList e1 σ = stepList e2 σ := by
+    intro σ
+    have hno1 : Footprint.conflicts { reads := [], writes := pl.writes ++ pr.writes }
+        (accessWriteEffect σ.prog.tagEnv p τ).exposed = false := by
+      simp [Footprint.conflicts, hpw1, hpw2]
+    have hno2 : Footprint.conflicts Footprint.empty
+        (accessWriteEffect σ.prog.tagEnv p τ).exposed = false := by
+      simp [Footprint.conflicts, Footprint.empty]
+    simp only [e1, e2, stepList, stepsTagged, stepResumeExpr, valAsPtr?, valAsLoaded?, Val.ofPtr,
+      Footprint.union, hno1, hno2, Bool.false_eq_true, ↓reduceIte]
+    cases storeObj σ.prog.tagEnv σ.cfg.strictAliasing σ.mem p τ v <;> rfl
+  rw [wp_unfold.to_eq, wp_unfold.to_eq]
+  change wp.pre (wp := _) s E e2 Φ ⊢ wp.pre (wp := _) s E e1 Φ
+  have hnv1 : execToVal e1 = none := rfl
+  have hnv2 : execToVal e2 = none := rfl
+  simp only [wp.pre, ToVal.toVal, hnv1, hnv2]
+  have hprim : ∀ σ₁ obs' eₜ e₂ σ₂,
+      PrimStep.primStep (e1, σ₁) obs' (e₂, σ₂, eₜ) ↔
+      PrimStep.primStep (e2, σ₁) obs' (e₂, σ₂, eₜ) := by
+    intro σ₁ obs' eₜ e₂ σ₂
+    cases obs' with
+    | cons _ _ => exact Iff.rfl
+    | nil =>
+      cases eₜ with
+      | cons _ _ => exact Iff.rfl
+      | nil =>
+        change (e₂, σ₂) ∈ stepList e1 σ₁ ↔ (e₂, σ₂) ∈ stepList e2 σ₁
+        rw [hstepEq σ₁]
+  iintro H
+  iintro %σ₁ %ns %obs %obs' %nt Hσ
+  imod H $$ %σ₁ %ns %obs %obs' %nt Hσ with ⟨%hred, Hstep⟩
+  imodintro
+  isplit
+  · ipureintro
+    cases s with
+    | MaybeStuck => trivial
+    | NotStuck =>
+      obtain ⟨obs0, e', σ', eₜ, hp⟩ := hred
+      exact ⟨obs0, e', σ', eₜ, (hprim σ₁ obs0 eₜ e' σ').mpr hp⟩
+  · iintro %e' %σ' %eₜ %hp
+    iapply Hstep $$ %e' %σ' %eₜ %((hprim σ₁ obs eₜ e' σ').mp hp)
 
 #print axioms C11.IrisLogic.wp_load_strict
 #print axioms C11.IrisLogic.wp_store_compat

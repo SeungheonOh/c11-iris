@@ -669,11 +669,11 @@ def mallocedRaw (p : PtrVal) (sz : Nat) : IProp GF := iprop%
     allocInfo aid am ∗
     lifePts aid (.own 1) .live
 
-/-- Exclusive live automatic (stack) allocation token. -/
+/-- Exclusive live automatic (stack) allocation token (covers both mutable and const locals/params). -/
 def stackAlloc (p : PtrVal) (τ : CType) : IProp GF := iprop%
   ∃ (aid : AllocId) (am : AllocMeta),
     ⌜p = initialDeclaredPtr aid τ ∧
-     am.duration = .automatic ∧ am.origin = .declared τ ∧ am.readOnly = false⌝ ∗
+     am.duration = .automatic ∧ am.origin = .declared τ⌝ ∗
     allocInfo aid am ∗
     lifePts aid (.own 1) .live
 
@@ -931,7 +931,7 @@ theorem Slice_split_merge (aid : AllocId) (off : Nat) (am : AllocMeta) (E : EffT
     simp only [Slice, List.length_cons, List.length_nil, rawBytes, accessPts, effTypePts, bytePts]
     infer_instance
 
-private theorem validTypedAccess_unique_loc {te : TagEnv} {am am' : AllocMeta} {E E' : EffTypeState}
+theorem validTypedAccess_unique_loc {te : TagEnv} {am am' : AllocMeta} {E E' : EffTypeState}
     {p : PtrVal} {τ : CType} {a a' : AllocId} {off off' : Nat}
     (h : validTypedAccess te am E p τ a off) (h' : validTypedAccess te am' E' p τ a' off') :
     a = a' ∧ off = off' ∧ sizeof te τ > 0 := by
@@ -943,6 +943,31 @@ private theorem validTypedAccess_unique_loc {te : TagEnv} {am am' : AllocMeta} {
     cases hdi'
     exact ⟨rfl, rfl, hsz⟩
   | _ => cases h
+
+/-- Indexed fractional split/merge for `PointsTo` (preserving `am` and `E`). -/
+theorem PointsTo_split_merge (am : AllocMeta) (E : EffTypeState)
+    (p : PtrVal) (τ : CType) (v : LoadedVal) (q r : Qp) :
+    PointsTo (GF := GF) am E p τ (q + r) v ⊣⊢
+      PointsTo am E p τ q v ∗ PointsTo am E p τ r v := by
+  unfold PointsTo
+  constructor
+  · iintro ⟨%aid, %off, %bs, %H, Hsl⟩
+    icases (Slice_split_merge aid off am E bs q r).mp $$ Hsl with ⟨H1, H2⟩
+    isplitl [H1]
+    · iexists aid, off, bs
+      iframe H1; ipureintro; exact H
+    · iexists aid, off, bs
+      iframe H2; ipureintro; exact H
+  · iintro ⟨⟨%aid, %off, %bs, %H, H1⟩, ⟨%aid', %off', %bs', %H', H2⟩⟩
+    obtain ⟨rfl, rfl, _⟩ := validTypedAccess_unique_loc H.1 H'.1
+    have hlen := H.2.1.trans H'.2.1.symm
+    icases Slice_agree_bytes hlen $$ H1 H2 with %hb
+    subst bs'
+    iexists aid, off, bs
+    isplitr
+    · ipureintro; exact H
+    · iapply (Slice_split_merge aid off am E bs q r).mpr
+      iframe H1 H2
 
 theorem pointsTo_split_merge (p : PtrVal) (τ : CType) (v : LoadedVal) (q r : Qp) :
     pointsTo (GF := GF) p τ (q + r) v ⊣⊢

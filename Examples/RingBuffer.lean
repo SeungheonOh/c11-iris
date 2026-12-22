@@ -1,6 +1,6 @@
 module
 
-public import Examples.Basic
+public import Examples.Common
 public import C11.Frontend.Macros
 
 @[expose] public section
@@ -35,6 +35,15 @@ open C11 hiding qNone
 open C11.IrisLogic (C11S C11GS Slice PointsTo WritablePointsTo
   malloced stackAlloc FullBlock c11_adequacy_C11S c11_strong_adequacy_state_C11S
   initialMemMaps initialMemMaps_extract_slice ghost_lookup_slice Slice_split_merge
+  Place StoreOK Writable
+  Slot SlotLife Var VarRaw var_open_writable var_share_half
+  wp_bindParams_cons_var wp_enterScope_cons_raw wp_resume_initDecl_var
+  wp_transfer_pop_var wp_transfer_pop_raw wp_transfer_ret_var
+  ArraySliceFrom ArraySliceFrom_acc ArraySliceFrom_snoc ArrayRawFrom ArrayRawFrom_head ArrayInitLoop
+  ROEval roEval_load_var_ptr roEval_load_var_int roEval_load_local_pt_ptr roEval_load_local_pt_int
+  roEval_load_int roEval_convInt wpΔ_ptrCmp_ro roEval_ptrCmp
+  wp_store_ro_eval wp_store_writable writable_to_pt writable_to_wpt
+  wp_header_ks
   wp_val wp_term_val wp_bind_list plugList_expr plugList_unseq
   wp_enterScope_cons wp_enterScope_nil
   wp_transfer_block wp_transfer_pop_slot wp_transfer_pop_empty wp_transfer_ret_param wp_transfer_ret_done
@@ -46,7 +55,7 @@ open C11.IrisLogic (C11S C11GS Slice PointsTo WritablePointsTo
   wpΔ_bind_frame wpΔ_erase wpΔ_wand wpΔ_val wpΔ_load_int
   wp_term_call_args
   boundIndep_readOnly bound_readOnly_union wp_unseq)
-open Examples.Basic (qNone encodeObj_int_ok represents_int_ok rep_int_bytes
+open Examples.Common (qNone encodeObj_int_ok represents_int_ok rep_int_bytes
   slice_int_to_wpt wp_store_ro_sep wp_store_self_ro wpΔ_val_ro wpΔ_localAddr_ro
   wp_transfer_enter wpΔ_load_int_ro wpΔ_load_ptr_ro wpΔ_binOp_ro
   wpΔ_memberShift_ro_sep wpΔ_arrayShift_ro_sep wp_call2_ro wp_expr_ro
@@ -198,35 +207,29 @@ section RepPreds
 
 variable {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
 
-/-- Ownership of all 8 `uint32_t` slots in `rb->data[0..7]` with logical contents `arr`. -/
-def RBDataSlicesFrom (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState)
-    (baseOff : Nat) (q : Qp) (arr : Nat → Int) : Nat → Nat → IProp GF
-  | _, 0 => iprop(emp)
-  | start, n + 1 =>
-    iprop(Slice (GF := GF) aid (baseOff + start * 4) q am Eeff (encodeInt tUInt (arr start)) ∗
-          RBDataSlicesFrom aid am Eeff baseOff q arr (start + 1) n)
+/-- Ownership of `n` consecutive `uint32_t` slots in `rb->data[start..start+n)`. -/
+abbrev RBDataSlicesFrom (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState)
+    (baseOff : Nat) (q : Qp) (arr : Nat → Int) (start n : Nat) : IProp GF :=
+  ArraySliceFrom (GF := GF) aid am Eeff baseOff 4 q (encodeInt tUInt) arr start n
 
 def RBDataSlices (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState)
     (baseOff : Nat) (q : Qp) (arr : Nat → Int) : IProp GF :=
   RBDataSlicesFrom aid am Eeff baseOff q arr 0 8
 
-/-- Ownership of 8 writable `uint32_t` slots (may be `.unspecified` or previously written). -/
-def RBDataRawFrom (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState)
-    (root : CType) (basePath : ObjPath) : Nat → Nat → IProp GF
-  | _, 0 => iprop(emp)
-  | start, n + 1 =>
-    iprop((∃ lv : LoadedVal, WritablePointsTo (GF := GF) am Eeff (rbDataElemPtr aid root basePath start) tUInt32 1 lv) ∗
-          RBDataRawFrom aid am Eeff root basePath (start + 1) n)
+/-- Ownership of `n` writable `uint32_t` slots starting at `start`. -/
+abbrev RBDataRawFrom (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState)
+    (root : CType) (basePath : ObjPath) (start n : Nat) : IProp GF :=
+  ArrayRawFrom (GF := GF) aid am Eeff root (basePath ++ [.field 0]) tUInt32 start n
 
 def RBDataRaw (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState)
     (root : CType) (basePath : ObjPath) : IProp GF :=
   RBDataRawFrom aid am Eeff root basePath 0 8
 
 /-- Prefix-initialized array during `rb_init`: slots `[0, k)` hold `0`, slots `[k, 8)` are raw. -/
-def RBDataInitLoop (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState)
+abbrev RBDataInitLoop (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState)
     (root : CType) (basePath : ObjPath) (baseOff : Nat) (k : Nat) : IProp GF :=
-  iprop(RBDataSlicesFrom aid am Eeff baseOff 1 (fun _ => 0) 0 k ∗
-        RBDataRawFrom aid am Eeff root basePath k (8 - k))
+  ArrayInitLoop (GF := GF) aid am Eeff root (basePath ++ [.field 0]) tUInt32 baseOff 4 8
+    (encodeInt tUInt) (fun _ => 0) k
 
 /-- Uninitialized (or dirty) writable `struct ring_buffer` precondition for `rb_init`. -/
 def RBRaw (p : PtrVal) : IProp GF := iprop(
@@ -271,56 +274,16 @@ theorem writableRingBuf_to_isRingBuf (p : PtrVal) (elems : List Int) :
     exact ⟨hov.1, hov.2.1, hov.2.2.1, hov.2.2.2.1, hov.2.2.2.2.1, hov.2.2.2.2.2.1, fun h => by cases h⟩
   · iframe Hd Hh Hc
 
--- Extract and restore slot `k` of `RBDataSlicesFrom`.
+-- Extract and restore slot `k` of `RBDataSlicesFrom` (delegates to `ArraySliceFrom_acc`).
 theorem RBDataSlicesFrom_acc (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState)
-    (baseOff : Nat) (q : Qp) (arr : Nat → Int) :
-    ∀ (start n k : Nat), start ≤ k → k < start + n →
-      RBDataSlicesFrom (GF := GF) aid am Eeff baseOff q arr start n ⊢
-        Slice aid (baseOff + k * 4) q am Eeff (encodeInt tUInt (arr k)) ∗
-        (∀ v' : Int,
-          Slice aid (baseOff + k * 4) q am Eeff (encodeInt tUInt v') -∗
-          RBDataSlicesFrom aid am Eeff baseOff q (fun j => if j = k then v' else arr j) start n) := by
-  intro start n
-  induction n generalizing start with
-  | zero => intro k h1 h2; omega
-  | succ n ih =>
-    intro k h1 h2
-    simp only [RBDataSlicesFrom]
-    by_cases heq : k = start
-    · subst heq
-      iintro ⟨Hs, Hrest⟩
-      isplitl [Hs]
-      · iexact Hs
-      · iintro %v' Hs'
-        have heqRest :
-            RBDataSlicesFrom (GF := GF) aid am Eeff baseOff q
-              (fun j => if j = k then v' else arr j) (k + 1) n =
-            RBDataSlicesFrom (GF := GF) aid am Eeff baseOff q arr (k + 1) n := by
-          have haux : ∀ (m s : Nat), k < s →
-              RBDataSlicesFrom (GF := GF) aid am Eeff baseOff q
-                (fun j => if j = k then v' else arr j) s m =
-              RBDataSlicesFrom (GF := GF) aid am Eeff baseOff q arr s m := by
-            intro m
-            induction m with
-            | zero => intro s _; rfl
-            | succ m ihm =>
-              intro s hlt
-              simp only [RBDataSlicesFrom, show s ≠ k by omega, ↓reduceIte]
-              rw [ihm (s + 1) (by omega)]
-          exact haux n (k + 1) (by omega)
-        isplitl [Hs']
-        · simp only [↓reduceIte]; iexact Hs'
-        · rw [heqRest]; iexact Hrest
-    · iintro ⟨Hs, Hrest⟩
-      have hgt : start + 1 ≤ k := by omega
-      have hlt : k < (start + 1) + n := by omega
-      icases ih (start + 1) k hgt hlt $$ Hrest with ⟨Hk, Hback⟩
-      isplitl [Hk]
-      · iexact Hk
-      · iintro %v' Hk'
-        isplitl [Hs]
-        · simp only [show start ≠ k by omega, ↓reduceIte]; iexact Hs
-        · iapply Hback $$ %v' Hk'
+    (baseOff : Nat) (q : Qp) (arr : Nat → Int)
+    (start n k : Nat) (h1 : start ≤ k) (h2 : k < start + n) :
+    RBDataSlicesFrom (GF := GF) aid am Eeff baseOff q arr start n ⊢
+      Slice aid (baseOff + k * 4) q am Eeff (encodeInt tUInt (arr k)) ∗
+      (∀ v' : Int,
+        Slice aid (baseOff + k * 4) q am Eeff (encodeInt tUInt v') -∗
+        RBDataSlicesFrom aid am Eeff baseOff q (fun j => if j = k then v' else arr j) start n) :=
+  ArraySliceFrom_acc aid am Eeff baseOff 4 q (encodeInt tUInt) arr start n k h1 h2
 
 theorem RBDataSlices_acc (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState)
     (baseOff : Nat) (q : Qp) (arr : Nat → Int) (k : Nat) (hk : k < 8) :
@@ -332,29 +295,11 @@ theorem RBDataSlices_acc (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState)
   RBDataSlicesFrom_acc aid am Eeff baseOff q arr 0 8 k (by omega) (by omega)
 
 theorem RBDataSlicesFrom_append_one (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState)
-    (baseOff : Nat) (q : Qp) (arr : Nat → Int) :
-    ∀ (start n : Nat),
-      RBDataSlicesFrom (GF := GF) aid am Eeff baseOff q arr start n -∗
-      Slice aid (baseOff + (start + n) * 4) q am Eeff (encodeInt tUInt (arr (start + n))) -∗
-      RBDataSlicesFrom aid am Eeff baseOff q arr start (n + 1) := by
-  intro start n
-  induction n generalizing start with
-  | zero =>
-    iintro _ Hs
-    simp only [RBDataSlicesFrom, Nat.add_zero]
-    isplitl [Hs]
-    · iexact Hs
-    · itrivial
-  | succ n ih =>
-    simp only [RBDataSlicesFrom]
-    iintro ⟨H0, Hrest⟩ Hlast
-    isplitl [H0]
-    · iexact H0
-    · have hih := ih (start + 1)
-      have heq : start + 1 + n = start + (n + 1) := by omega
-      rw [heq] at hih
-      simp only [RBDataSlicesFrom] at hih
-      iapply hih $$ Hrest Hlast
+    (baseOff : Nat) (q : Qp) (arr : Nat → Int) (start n : Nat) :
+    RBDataSlicesFrom (GF := GF) aid am Eeff baseOff q arr start n -∗
+    Slice aid (baseOff + (start + n) * 4) q am Eeff (encodeInt tUInt (arr (start + n))) -∗
+    RBDataSlicesFrom aid am Eeff baseOff q arr start (n + 1) :=
+  ArraySliceFrom_snoc aid am Eeff baseOff 4 q (encodeInt tUInt) arr start n
 
 -- =========================================================================
 -- Section 3: Unsigned Integer & `WPΔ` Helpers
@@ -362,21 +307,19 @@ theorem RBDataSlicesFrom_append_one (aid : AllocId) (am : AllocMeta) (Eeff : Eff
 
 theorem encodeObj_uint_ok (te : C11.TagEnv) (n : Int) (hr : inRange tUInt n = true) :
     C11.encodeObj te tUInt32 (.specified (.int tUInt n)) = some (encodeInt tUInt n) :=
-  C11.encodeObj_int te tUInt n hr
+  C11.IrisLogic.encodeObj_int_ok te tUInt n hr
 
 theorem represents_uint_ok (te : C11.TagEnv) (n : Int) (hr : inRange tUInt n = true) :
-    C11.Represents te tUInt32 (encodeInt tUInt n) (.specified (.int tUInt n)) := by
-  simp [C11.Represents, C11.typeDepth, C11.typeDepthAux, C11.RepresentsAux,
-    encodeInt_length, sizeof, C11.sizeofInt, hr]
+    C11.Represents te tUInt32 (encodeInt tUInt n) (.specified (.int tUInt n)) :=
+  C11.IrisLogic.represents_int_ok te tUInt n hr
 
 theorem encodeObj_ulong_ok (te : C11.TagEnv) (n : Int) (hr : inRange tULong n = true) :
     C11.encodeObj te tSize (.specified (.int tULong n)) = some (encodeInt tULong n) :=
-  C11.encodeObj_int te tULong n hr
+  C11.IrisLogic.encodeObj_int_ok te tULong n hr
 
 theorem represents_ulong_ok (te : C11.TagEnv) (n : Int) (hr : inRange tULong n = true) :
-    C11.Represents te tSize (encodeInt tULong n) (.specified (.int tULong n)) := by
-  simp [C11.Represents, C11.typeDepth, C11.typeDepthAux, C11.RepresentsAux,
-    encodeInt_length, sizeof, C11.sizeofInt, hr]
+    C11.Represents te tSize (encodeInt tULong n) (.specified (.int tULong n)) :=
+  C11.IrisLogic.represents_int_ok te tULong n hr
 
 theorem slice_uint_to_wpt (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState)
     (off : Nat) (p : PtrVal) (q : Qp) (n : Int)
@@ -469,7 +412,7 @@ theorem wpΔ_load_uint_ro (a : Activation) (am : AllocMeta) (Eeff : EffTypeState
     iapply wpΔ_load_int a am Eeff p tUInt q n [] $$ Hpt'
     iintro !> Hpt''
     dsimp only [finish]
-    iapply wpΔ_val
+    c11_val
     iapply Hcont $$ Hpt''
 
 theorem wpΔ_load_ulong_ro (a : Activation) (am : AllocMeta) (Eeff : EffTypeState)
@@ -494,7 +437,7 @@ theorem wpΔ_load_ulong_ro (a : Activation) (am : AllocMeta) (Eeff : EffTypeStat
     iapply wpΔ_load_int a am Eeff p tULong q n [] $$ Hpt'
     iintro !> Hpt''
     dsimp only [finish]
-    iapply wpΔ_val
+    c11_val
     iapply Hcont $$ Hpt''
 
 theorem wpΔ_arrayDecay_ro_sep (a : Activation) (ep : Term)
@@ -524,54 +467,10 @@ theorem wpΔ_arrayDecay_ro_sep (a : Activation) (ep : Term)
       simp [C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr, hp, had', finish]
       rfl) $$ Hs
     iintro !> Hs'
-    iapply wpΔ_val
+    c11_val
     have : Val.loaded (.specified (.ptr p')) = Val.ofPtr p' := rfl
     rw [this]
     iapply HΦ $$ HR' Hs'
-
-theorem wpΔ_convInt_ro (a : Activation) (dst src : IntType) (n : Int) (e1 : Term) (R : IProp GF)
-    {E : CoPset} {Φ : Val → IProp GF}
-    (hnb : dst.rank ≠ .bool) :
-    R -∗
-    (R -∗ C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly E (.expr a e1 [])
-      (fun v => iprop(⌜v = .ofInt src n⌝ ∗ R))) -∗
-    (R -∗ Φ (.ofInt dst (C11.convInt dst n))) -∗
-    C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly E (.expr a (.convInt dst e1) []) Φ := by
-  iintro HR h1 HΦ
-  iapply wpΔ_step_det_pure rfl (by intro r h; cases h) (fun _ _ _ => rfl)
-  iintro !>
-  have hb := wpΔ_bind_frame (GF := GF) (E := E) (Φ := Φ) (δ := C11.Bound.readOnly)
-    (.expr a (.convInt dst)) (.expr a e1 [])
-  dsimp only [plug, List.nil_append] at hb
-  iapply hb
-  iapply wpΔ_wand $$ [HR h1] [HΦ]
-  · iapply h1 $$ HR
-  · iintro %v ⟨%hv, HR'⟩
-    subst hv
-    iapply wpΔ_step_det_pure rfl (by intro r h; cases h) (fun _ _ _ => by
-      have hbf : (dst.rank == .bool) = false := by cases h : dst.rank <;> simp_all
-      simp [C11.stepsTagged, C11.stepResumeExpr, hbf, C11.valAsInt?, Val.ofInt, finish]
-      rfl)
-    iintro !>
-    iapply wpΔ_val
-    have : Val.loaded (.specified (.int dst (C11.convInt dst n))) = .ofInt dst (C11.convInt dst n) := rfl
-    rw [this]
-    iapply HΦ $$ HR'
-
-private theorem wp_convInt_val (a : Activation) (dst src : IntType) (n : Int) (ks : List Frame)
-    {E : CoPset} {Φ : Val → IProp GF} (hnb : dst.rank ≠ .bool) :
-    WP (finish (.ofInt dst (C11.convInt dst n)) ks) @ Stuckness.NotStuck; E {{ Φ }} ⊢
-      WP (ExecExpr.expr a (.convInt dst (.val (.loaded (.specified (.int src n))))) ks) @ Stuckness.NotStuck; E {{ Φ }} := by
-  iintro Hcont
-  iapply wp_step_det_pure rfl (fun _ _ _ => rfl)
-  iintro !>
-  iapply wp_term_val
-  iintro !>
-  rw [show finish (.loaded (.specified (.int src n))) (.expr a (.convInt dst) :: ks) =
-    .resume (.expr a (.convInt dst)) (.ofInt src n) ks from rfl]
-  iapply wp_resume_convInt a dst src n ks hnb
-  iintro !>
-  iexact Hcont
 
 private theorem wpΔ_convInt_val_ro (a : Activation) (dst src : IntType) (n : Int) (R : IProp GF)
     {E : CoPset} (hnb : dst.rank ≠ .bool) :
@@ -579,7 +478,7 @@ private theorem wpΔ_convInt_val_ro (a : Activation) (dst src : IntType) (n : In
       (.expr a (.convInt dst (.val (.loaded (.specified (.int src n))))) [])
       (fun v => iprop(⌜v = .ofInt dst (C11.convInt dst n)⌝ ∗ R)) := by
   iintro HR
-  iapply wpΔ_convInt_ro a dst src n (.val (.loaded (.specified (.int src n)))) R hnb $$ HR
+  iapply C11.IrisLogic.wpΔ_convInt_ro a dst src n (.val (.loaded (.specified (.int src n)))) R hnb $$ HR
   · iintro HR; iapply wpΔ_val_ro; isplitr; (ipureintro; rfl); iexact HR
   · iintro HR; isplitr; (ipureintro; rfl); iexact HR
 
@@ -775,8 +674,7 @@ theorem rb_notConst_field (w : Bool) (am : AllocMeta) (Eeff : EffTypeState)
     rw [hte]; rcases hor with ⟨h1, _⟩ | ⟨h1, _⟩ <;> rw [h1] <;> decide
   · intro _k aid dom idx heq; dsimp only [rbDataElemPtr] at heq; cases heq
     rw [hte]; rcases hor with ⟨h1, _⟩ | ⟨h1, _⟩ <;> rw [h1] <;>
-      simp [C11.pathIsConst, C11.accessPathOf, C11.pathIsConst.go, rbTagEnv, tRB,
-        ringBufProg, C11.lookupTag]
+      (simp only [C11.pathIsConst, C11.accessPathOf, rbTagEnv, tRB, ringBufProg, List.nil_append]; rfl)
 
 theorem rb_shifts_ok (aid : AllocId) (am : AllocMeta) (hte : G.prog.tagEnv = rbTagEnv) :
     (∀ m, C11.requireLive m aid = .ok am →
@@ -964,69 +862,22 @@ theorem rb_slice_to_fullBlock_field (aid : AllocId) (am : AllocMeta) (Eeff : Eff
   · ipureintro; exact hlen
   · iexact Hs
 
-/-- Call a 1-argument function via read-only argument evaluation, leaving `bindParams` in `ks`. -/
-theorem wp_call1_ro (a : Activation) (name : String) (fid : FunId) (fdef : FunDef)
-    (e1 : Term) (v1 : Val) (R1 : IProp GF) (ks : List Frame)
-    {E : CoPset} {Φ : Val → IProp GF}
-    (hlk : C11.lookupFunByName G.prog name = some (fid, fdef))
-    (h1 : R1 -∗ C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly E (.expr a e1 [])
-      (fun v => iprop(⌜v = v1⌝ ∗ R1)))
-    (hlen : fdef.params.length = 1) :
-    R1 -∗
-    (R1 -∗
-      WP (ExecExpr.bindParams fid
-          ((fdef.params.zip [v1]).map fun ((did, ty), v) => (did, ty, v))
-          [] fdef.entry (.call a :: ks) fdef.constParams) @ Stuckness.NotStuck; E {{ Φ }}) -∗
-    WP (ExecExpr.expr a (.call (.val (.ofPtr (.funPtr name))) [e1] none) ks)
-      @ Stuckness.NotStuck; E {{ Φ }} := by
-  iintro HR1 Hcont
-  iapply wp_term_call_args
-  iintro !>
-  let kCall := Frame.expr a (.callTuple none 1)
-  have hb := wp_bind_list (s := Stuckness.NotStuck) (E := E) (Φ := Φ) (kCall :: ks)
-    (ExecExpr.unseqInit (.expr a (.val (.ofPtr (.funPtr name))) [])
-      (.expr a (C11.mkUnseqArgs [e1]) []) [])
-  dsimp only [ExecExpr.unseqInit] at hb ⊢
-  rw [plugList_unseq] at hb
-  iapply hb
-  iapply C11.IrisLogic.wpΔ_erase
-  have hu := wp_unseq (GF := GF) (E := E)
-    (δ1 := C11.Bound.readOnly) (δ2 := C11.Bound.readOnly)
-    (e1 := .expr a (.val (.ofPtr (.funPtr name))) [])
-    (e2 := .expr a (C11.mkUnseqArgs [e1]) [])
-    (Φ1 := fun v => iprop(⌜v = .ofPtr (.funPtr name)⌝))
-    (Φ2 := fun v => iprop(⌜v = v1⌝ ∗ R1))
-    (Ψ := fun v => iprop(WP (finish v (kCall :: ks)) @ Stuckness.NotStuck; E {{ Φ }}))
-    boundIndep_readOnly (by simp [C11.hasActiveCall])
-  rw [bound_readOnly_union] at hu
-  dsimp only [ExecExpr.unseqInit] at hu
-  iapply hu $$ [] [HR1] [Hcont]
-  · iapply wpΔ_val_ro; ipureintro; rfl
-  · dsimp only [C11.mkUnseqArgs]
-    iapply h1 $$ HR1
-  · iintro %vf %va %hvf ⟨%hva, HR1'⟩
-    rw [hvf, hva]
-    dsimp only [finish, kCall]
-    iapply wp_call_tuple a name fid fdef none 1 _ _ ks rfl hlk rfl (by simp [hlen])
-    iintro !>
-    iapply Hcont $$ HR1'
-
 -- Small helper to get `RBDataRaw` slot `k` (and convert `RBDataRawFrom` head/tail).
 theorem RBDataInitLoop_zero (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState)
     (root : CType) (basePath : ObjPath) (baseOff : Nat) :
     RBDataRaw (GF := GF) aid am Eeff root basePath ⊢
       RBDataInitLoop aid am Eeff root basePath baseOff 0 := by
-  unfold RBDataInitLoop RBDataRaw
+  unfold RBDataInitLoop ArrayInitLoop RBDataRaw
   iintro Hr
   isplitr
-  · unfold RBDataSlicesFrom; itrivial
+  · dsimp only [ArraySliceFrom]; itrivial
   · iexact Hr
 
 theorem RBDataInitLoop_done (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState)
     (root : CType) (basePath : ObjPath) (baseOff : Nat) :
     RBDataInitLoop (GF := GF) aid am Eeff root basePath baseOff 8 ⊢
       RBDataSlices aid am Eeff baseOff 1 (fun _ => 0) := by
-  unfold RBDataInitLoop RBDataSlices
+  unfold RBDataInitLoop ArrayInitLoop RBDataSlices
   iintro ⟨Hd, _⟩
   iexact Hd
 
@@ -1066,11 +917,8 @@ theorem RBDataRawFrom_pop (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState)
     RBDataRawFrom (GF := GF) aid am Eeff root basePath k (8 - k) ⊢
       (∃ lv : LoadedVal, WritablePointsTo am Eeff (rbDataElemPtr aid root basePath k) tUInt32 1 lv) ∗
       RBDataRawFrom aid am Eeff root basePath (k + 1) (8 - (k + 1)) := by
-  have heq : 8 - k = (8 - (k + 1)) + 1 := by omega
-  have hdef : ∀ m, RBDataRawFrom (GF := GF) aid am Eeff root basePath k (m + 1) =
-      iprop((∃ lv : LoadedVal, WritablePointsTo am Eeff (rbDataElemPtr aid root basePath k) tUInt32 1 lv) ∗
-            RBDataRawFrom aid am Eeff root basePath (k + 1) m) := fun _ => rfl
-  rw [heq, hdef]
+  simpa only [RBDataRawFrom, rbDataElemPtr, Nat.sub_sub] using
+    ArrayRawFrom_head (GF := GF) aid am Eeff root (basePath ++ [.field 0]) tUInt32 k (8 - k) (by omega)
 
 -- Clean separating `WPΔ` load helper: `ep` owns its own resource `R` (e.g., parameter slot `rb`).
 private theorem wpΔ_load_int_ro_sep (a : Activation) (am : AllocMeta) (Eeff : EffTypeState)
@@ -1095,171 +943,115 @@ private theorem wpΔ_load_int_ro_sep (a : Activation) (am : AllocMeta) (Eeff : E
     iapply wpΔ_load_int a am Eeff p τi q n [] $$ Hpt
     iintro !> Hpt'
     dsimp only [finish]
-    iapply wpΔ_val
+    c11_val
     have : Val.loaded (.specified (.int τi n)) = .ofInt τi n := rfl
     rw [this]
     iapply Hcont $$ HR' Hpt'
 
--- Clean separating `WPΔ` helper for loading a local/parameter pointer slot
-private theorem wpΔ_load_local_ptr_ro_sep (a : Activation) (fdef : FunDef) (did : DeclId)
-    (aidP : AllocId) (amP : AllocMeta) (pt : CType) (p : PtrVal) (q : Qp)
-    {E : CoPset}
-    (hfn : a.fn.bind (C11.lookupFunById G.prog) = some fdef)
-    (hslot : C11.lookupSlot a did = some aidP)
-    (hty : C11.lookupDeclType fdef did = some (.ptr qNone pt)) :
-    PointsTo (GF := GF) amP (.declared (.ptr qNone pt)) (C11.initialDeclaredPtr aidP (.ptr qNone pt))
-      (.ptr qNone pt) q (.specified (.ptr p)) -∗
-    C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly E (.expr a (.load (.ptr qNone pt) (.localAddr did)) [])
-      (fun v => iprop(⌜v = .ofPtr p⌝ ∗
-        PointsTo amP (.declared (.ptr qNone pt)) (C11.initialDeclaredPtr aidP (.ptr qNone pt))
-          (.ptr qNone pt) q (.specified (.ptr p)))) := by
-  iintro Hpt
-  iapply wpΔ_load_ptr_ro a amP (.declared (.ptr qNone pt))
-    (C11.initialDeclaredPtr aidP (.ptr qNone pt)) p pt q (.localAddr did)
-    (fun Q' => by
-      iintro HQ'
-      iapply wpΔ_localAddr_ro a did fdef aidP (.ptr qNone pt) hfn hslot hty
-      isplitr
-      · ipureintro; rfl
-      · iexact HQ')
-    $$ Hpt
-  iintro Hpt'
-  isplitr
-  · ipureintro; rfl
-  · iexact Hpt'
-
--- Clean separating `WPΔ` helper for loading a local/parameter `ulong` slot
-private theorem wpΔ_load_local_ulong_ro_sep (a : Activation) (fdef : FunDef) (did : DeclId)
-    (aidL : AllocId) (amL : AllocMeta) (n : Int) (q : Qp)
-    {E : CoPset}
-    (hfn : a.fn.bind (C11.lookupFunById G.prog) = some fdef)
-    (hslot : C11.lookupSlot a did = some aidL)
-    (hty : C11.lookupDeclType fdef did = some tSize) :
-    PointsTo (GF := GF) amL (.declared tSize) (C11.initialDeclaredPtr aidL tSize)
-      tSize q (.specified (.int tULong n)) -∗
-    C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly E (.expr a (.load tSize (.localAddr did)) [])
-      (fun v => iprop(⌜v = .ofInt tULong n⌝ ∗
-        PointsTo amL (.declared tSize) (C11.initialDeclaredPtr aidL tSize)
-          tSize q (.specified (.int tULong n)))) := by
-  iintro Hpt
-  iapply wpΔ_load_ulong_ro a amL (.declared tSize)
-    (C11.initialDeclaredPtr aidL tSize) n q (.localAddr did)
-    (fun Q' => by
-      iintro HQ'
-      iapply wpΔ_localAddr_ro a did fdef aidL tSize hfn hslot hty
-      isplitr
-      · ipureintro; rfl
-      · iexact HQ')
-    $$ Hpt
-  iintro Hpt'
-  isplitr
-  · ipureintro; rfl
-  · iexact Hpt'
-
--- Clean separating `WPΔ` helper for loading a local/parameter `uint` slot
-private theorem wpΔ_load_local_uint_ro_sep (a : Activation) (fdef : FunDef) (did : DeclId)
-    (aidL : AllocId) (amL : AllocMeta) (n : Int) (q : Qp)
-    {E : CoPset}
-    (hfn : a.fn.bind (C11.lookupFunById G.prog) = some fdef)
-    (hslot : C11.lookupSlot a did = some aidL)
-    (hty : C11.lookupDeclType fdef did = some tUInt32) :
-    PointsTo (GF := GF) amL (.declared tUInt32) (C11.initialDeclaredPtr aidL tUInt32)
-      tUInt32 q (.specified (.int tUInt n)) -∗
-    C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly E (.expr a (.load tUInt32 (.localAddr did)) [])
-      (fun v => iprop(⌜v = .ofInt tUInt n⌝ ∗
-        PointsTo amL (.declared tUInt32) (C11.initialDeclaredPtr aidL tUInt32)
-          tUInt32 q (.specified (.int tUInt n)))) := by
-  iintro Hpt
-  iapply wpΔ_load_uint_ro a amL (.declared tUInt32)
-    (C11.initialDeclaredPtr aidL tUInt32) n q (.localAddr did)
-    (fun Q' => by
-      iintro HQ'
-      iapply wpΔ_localAddr_ro a did fdef aidL tUInt32 hfn hslot hty
-      isplitr
-      · ipureintro; rfl
-      · iexact HQ')
-    $$ Hpt
-  iintro Hpt'
-  isplitr
-  · ipureintro; rfl
-  · iexact Hpt'
-
--- Helper: `validTypedAccess` for a local/parameter pointer slot
-private theorem rb_vta_local_ptr (aid : AllocId) (am : AllocMeta) (pt : CType)
-    (htag : G.prog.tagEnv = rbTagEnv) (hsz : am.size = 8) :
-    C11.IrisLogic.validTypedAccess G.prog.tagEnv am (.declared (.ptr qNone pt))
-      (C11.initialDeclaredPtr aid (.ptr qNone pt)) (.ptr qNone pt) aid 0 := by
-  have htd : sizeof rbTagEnv (.ptr qNone pt) = 8 := rfl
-  have hal : max 1 (alignof rbTagEnv (.ptr qNone pt)) = 8 := rfl
-  refine ⟨rfl, ⟨0, .ptr qNone pt, 8, 1⟩, ?_, by change 0 < 1; omega, ?_, by simp, ?_, ?_, Or.inr ?_⟩
-  · rw [htag]; simp [C11.resolveDomain, C11.resolvePath, C11.resolvePath.go, htd]
-  · rw [htag, htd]; omega
-  · rw [htag, htd, hsz]; omega
-  · rw [htag, hal]
-  · rw [htag]
-    exact ⟨0, .ptr qNone pt, by simp [C11.accessPathOf, C11.resolvePath, C11.resolvePath.go],
-      rfl, by rw [htd], by simp [C11.effCompatible]⟩
-
-private theorem rb_vta_local_int (aid : AllocId) (am : AllocMeta) (τi : IntType) (sz : Nat)
-    (hszT : sizeof rbTagEnv (.int τi) = sz) (halT : max 1 (alignof rbTagEnv (.int τi)) = sz)
-    (htag : G.prog.tagEnv = rbTagEnv) (hsz : am.size = sz) (hpos : sz > 0) :
-    C11.IrisLogic.validTypedAccess G.prog.tagEnv am (.declared (.int τi))
-      (C11.initialDeclaredPtr aid (.int τi)) (.int τi) aid 0 := by
-  refine ⟨rfl, ⟨0, .int τi, sz, 1⟩, ?_, by change 0 < 1; omega, ?_, by simp, ?_, ?_, Or.inr ?_⟩
-  · rw [htag]; simp [C11.resolveDomain, C11.resolvePath, C11.resolvePath.go, hszT, hpos]
-  · rw [htag, hszT]; exact hpos
-  · rw [htag, hszT, hsz]; simp
-  · rw [htag, halT]; simp
-  · rw [htag]
-    exact ⟨0, .int τi, by simp [C11.accessPathOf, C11.resolvePath, C11.resolvePath.go],
-      rfl, by rw [hszT], by simp [C11.effCompatible]⟩
-
--- Helper: convert a `PointsTo` parameter pointer back to `FullBlock` for scope/param exit
-private theorem rb_ptr_pt_to_fullBlock (aid : AllocId) (am : AllocMeta) (pt : CType) (p : PtrVal)
-    (hsz : am.size = 8) (hszPt : sizeof G.prog.tagEnv (.ptr qNone pt) = 8) :
-    PointsTo (GF := GF) am (.declared (.ptr qNone pt)) (C11.initialDeclaredPtr aid (.ptr qNone pt))
-      (.ptr qNone pt) 1 (.specified (.ptr p)) ⊢ FullBlock aid am (.declared (.ptr qNone pt)) := by
-  unfold PointsTo FullBlock
-  iintro ⟨%a', %o', %bs', %⟨hv, hlen, _⟩, Hs⟩
-  have ha' : a' = aid := hv.1.symm
-  have ho' : o' = 0 := by
-    rcases hv with ⟨_, di, hdom, _, _, hoff, _, _, _⟩
-    cases h : C11.resolveDomain G.prog.tagEnv (.single (.ptr qNone pt) []) with
-    | none => rw [h] at hdom; cases hdom
-    | some d =>
-      rw [h] at hdom; cases hdom
-      simp [C11.resolveDomain, C11.resolvePath, C11.resolvePath.go] at h
-      obtain ⟨_, rfl⟩ := h; simp at hoff; exact hoff
-  subst ha' ho'
-  iexists bs'
-  isplitr
-  · ipureintro; rw [hlen, hszPt, hsz]
-  · iexact Hs
-
-private theorem rb_int_pt_to_fullBlock (aid : AllocId) (am : AllocMeta) (τi : IntType) (sz : Nat) (n : Int)
-    (hsz : am.size = sz) (hszT : sizeof G.prog.tagEnv (.int τi) = sz) :
-    PointsTo (GF := GF) am (.declared (.int τi)) (C11.initialDeclaredPtr aid (.int τi))
-      (.int τi) 1 (.specified (.int τi n)) ⊢ FullBlock aid am (.declared (.int τi)) := by
-  unfold PointsTo FullBlock
-  iintro ⟨%a', %o', %bs', %⟨hv, hlen, _⟩, Hs⟩
-  have ha' : a' = aid := hv.1.symm
-  have ho' : o' = 0 := by
-    rcases hv with ⟨_, di, hdom, _, _, hoff, _, _, _⟩
-    cases h : C11.resolveDomain G.prog.tagEnv (.single (.int τi) []) with
-    | none => rw [h] at hdom; cases hdom
-    | some d =>
-      rw [h] at hdom; cases hdom
-      simp [C11.resolveDomain, C11.resolvePath, C11.resolvePath.go] at h
-      obtain ⟨_, rfl⟩ := h; simp at hoff; exact hoff
-  subst ha' ho'
-  iexists bs'
-  isplitr
-  · ipureintro; rw [hlen, hszT, hsz]
-  · iexact Hs
-
 -- -------------------------------------------------------------------------
 -- Modular Spec 1: `rb_size`
 -- -------------------------------------------------------------------------
+
+/-- Unified `rb_size` spec for both read-only (`writable = false`) and exclusive
+    writable (`writable = true`) ring-buffer ownership. -/
+private theorem rb_size_rep_spec (hprog : G.prog = ringBufProg)
+    (writable : Bool) (p : PtrVal) (q : Qp) (elems : List Int) (ks : List Frame)
+    {Φ : Val → IProp GF} :
+    RingBufRep (GF := GF) writable p q elems -∗
+    (⌜elems.length ≤ RB_CAPACITY⌝ -∗
+      RingBufRep writable p q elems -∗
+      WP (finish (.ofInt tULong (Int.ofNat elems.length)) ks) @ Stuckness.NotStuck; ⊤ {{ Φ }}) -∗
+    WP (ExecExpr.bindParams 3 [(8, pRB, .ofPtr p)] [] ringBufProg_fn_rb_size.entry ks
+        ringBufProg_fn_rb_size.constParams)
+      @ Stuckness.NotStuck; ⊤ {{ Φ }} := by
+  have htag : G.prog.tagEnv = rbTagEnv := by rw [hprog]; rfl
+  have hszP : sizeof G.prog.tagEnv pRB = 8 := by rw [htag]; decide
+  have hencP : C11.encodeObj G.prog.tagEnv pRB (.specified (.ptr p)) = some (C11.encodePtr p) :=
+    Examples.Common.encodeObj_ptr_ok G.prog.tagEnv tRB p
+  have hlenP : (C11.encodePtr p).length = 8 := C11.encodePtr_length p
+  have hrepP : C11.Represents G.prog.tagEnv pRB (C11.encodePtr p) (.specified (.ptr p)) :=
+    Examples.Common.represents_ptr_ok G.prog.tagEnv tRB p hszP
+  iintro Hrb Hcont
+  unfold RingBufRep
+  icases Hrb with ⟨%aid, %am, %Eeff, %root, %basePath, %baseOff, %arr, %head,
+    %⟨hp, hov, hhead, hlen, harr, hfifo⟩, Hdata, Hhead, Hcount⟩
+  have hroot := hov.2.1; have hbp := hov.2.2.1; have hbo := hov.2.2.2.1
+  subst hroot hbp hbo hp
+  iapply wp_bindParams_cons_var 3 8 pRB (.ofPtr (.obj aid (.single tRB []) 0))
+    (.specified (.ptr (.obj aid (.single tRB []) 0))) [] []
+    ringBufProg_fn_rb_size.entry ks ringBufProg_fn_rb_size.constParams
+    (C11.encodePtr (.obj aid (.single tRB []) 0)) rfl (by omega) hencP (by omega) hrepP
+  iintro !> %slP %⟨hdP, htP, _hroP⟩ HvarP
+  iapply wp_bindParams_nil_any 3 [(8, slP.aid)] ringBufProg_fn_rb_size.entry ks
+    ringBufProg_fn_rb_size.constParams
+  iintro !>
+  let a0 : Activation := ⟨some 3, [], [(8, slP.aid)]⟩
+  let a1 : Activation := ⟨some 3, [⟨7, []⟩], [(8, slP.aid)]⟩
+  have hfn0 : a0.fn.bind (C11.lookupFunById G.prog) = some ringBufProg_fn_rb_size := by rw [hprog]; rfl
+  have hfn1 : a1.fn.bind (C11.lookupFunById G.prog) = some ringBufProg_fn_rb_size := by rw [hprog]; rfl
+  have hentry : ringBufProg_fn_rb_size.entry = 1 := rfl
+  rw [hentry]
+  iapply wp_transfer_enter a0 1 7 ringBufProg_fn_rb_size ringBufProg_fn_rb_size.blocks[1]
+    { id := 7, decls := [] } ks hfn0 rfl rfl rfl rfl
+  iintro !>
+  iapply wp_enterScope_nil
+  iintro !>
+  iapply wp_transfer_block a1 1 ks ringBufProg_fn_rb_size ringBufProg_fn_rb_size.blocks[1] hfn1 rfl rfl
+  iintro !>
+  iapply wp_stmt_ret_some a1 1 _ ks ringBufProg_fn_rb_size ringBufProg_fn_rb_size.blocks[1] hfn1 rfl rfl
+  iintro !>
+  have hclRange : inRange tULong (Int.ofNat elems.length) = true :=
+    inRange_ulong_of_lt elems.length (by
+      have hcap : RB_CAPACITY = 8 := rfl
+      have hbig : 8 < 2 ^ 64 := by decide
+      omega)
+  have hvtaC := rb_vta_count writable aid am Eeff tRB [] 0 htag hov
+  ihave HptC : PointsTo am Eeff (rbCountPtr aid tRB []) tSize q (.specified (.int tULong (Int.ofNat elems.length))) $$ [Hcount]
+  · iapply slice_ulong_to_wpt aid am Eeff 40 (rbCountPtr aid tRB []) q (Int.ofNat elems.length) hvtaC hclRange
+    iexact Hcount
+  have hshifts := rb_shifts_ok aid am htag
+  have hheadLen : (encodeInt tULong (Int.ofNat head)).length = 8 := encodeInt_length tULong _
+  have hloadP : ⊢ ROEval (GF := GF) ⊤ a1 (.load pRB (.localAddr 8))
+      (.ofPtr (.obj aid (.single tRB []) 0))
+      (Var slP (.specified (.ptr (.obj aid (.single tRB []) 0)))) := by
+    simpa only [hdP] using roEval_load_var_ptr a1 slP qNone tRB (.obj aid (.single tRB []) 0)
+      ringBufProg_fn_rb_size htP hfn1 (by rw [hdP]; rfl) (by rw [hdP]; rfl)
+  iapply wp_expr_ro a1 _ (Frame.stmt a1 .ret :: ks)
+  simp only [tULong_eq, qNone_eq]
+  ihave HR_sz : iprop(Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
+      Slice aid 32 q am Eeff (encodeInt tULong (Int.ofNat head))) $$ [HvarP Hhead]
+  · iframe HvarP Hhead
+  iapply wpΔ_load_int_ro_sep a1 am Eeff (rbCountPtr aid tRB []) tULong (Int.ofNat elems.length) q
+    (.memberShift (.load pRB (.localAddr 8)) "ring_buffer" "count") _ $$ HR_sz HptC
+  · iintro ⟨Hp, Hh⟩
+    iapply wpΔ_memberShift_ro_sep a1 (.load pRB (.localAddr 8)) "ring_buffer" "count"
+      (.obj aid (.single tRB []) 0) (rbCountPtr aid tRB []) aid 32 q am Eeff
+      (encodeInt tULong (Int.ofNat head)) _ (by omega) hshifts.2.1 $$ Hp Hh
+    · iapply hloadP
+    · iintro Hp' Hh'
+      isplitr; · ipureintro; rfl
+      iframe Hp' Hh'
+  · iintro ⟨HvarP', Hhead'⟩ HptC'
+    dsimp only [finish]
+    iapply wp_resume_stmt_ret; iintro !>
+    iapply wp_transfer_pop_empty a1 7 [] (.ret (.ofInt tULong (Int.ofNat elems.length))) ks
+      ringBufProg_fn_rb_size [] hfn1 rfl rfl (by simp [a1, C11.Activation.scopePath, C11.commonPrefixLen])
+    iintro !>
+    iapply wp_transfer_ret_var a0 slP [] (.ofInt tULong (Int.ofNat elems.length)) ks
+      ringBufProg_fn_rb_size _ hfn0 rfl (by simp [a0, hdP]) $$ HvarP'
+    iintro !>
+    iapply wp_transfer_ret_done { a0 with params := [] } (.ofInt tULong (Int.ofNat elems.length)) ks rfl rfl
+    iintro !>
+    dsimp only [finish]
+    iapply Hcont
+    · ipureintro; exact hlen
+    · iexists aid, am, Eeff, tRB, [], 0, arr, head
+      isplitr [Hdata Hhead' HptC']
+      · ipureintro; exact ⟨rfl, hov, hhead, hlen, harr, hfifo⟩
+      · iapply rb_unpack_int_ro aid am Eeff (rbCountPtr aid tRB []) tULong q 40 (Int.ofNat elems.length)
+          (rb_loc_unique_count aid am Eeff htag) $$ HptC'
+        iintro Hcount'
+        iframe Hdata Hhead' Hcount'
 
 /-- `rb_size` is memory safe for any readable share `q` of an initialized ring
     buffer and returns `elems.length` (guaranteed `≤ RB_CAPACITY`). -/
@@ -1272,183 +1064,67 @@ theorem rb_size_spec (hprog : G.prog = ringBufProg)
       WP (finish (.ofInt tULong (Int.ofNat elems.length)) ks) @ Stuckness.NotStuck; ⊤ {{ Φ }}) -∗
     WP (ExecExpr.bindParams 3 [(8, pRB, .ofPtr p)] [] ringBufProg_fn_rb_size.entry ks
         ringBufProg_fn_rb_size.constParams)
-      @ Stuckness.NotStuck; ⊤ {{ Φ }} := by
-  have htag : G.prog.tagEnv = rbTagEnv := by rw [hprog]; rfl
-  have hszP : sizeof G.prog.tagEnv pRB = 8 := by rw [htag]; decide
-  have hencP : C11.encodeObj G.prog.tagEnv pRB (.specified (.ptr p)) = some (C11.encodePtr p) :=
-    Examples.Basic.encodeObj_ptr_ok G.prog.tagEnv tRB p
-  have hlenP : (C11.encodePtr p).length = 8 := C11.encodePtr_length p
-  iintro Hrb Hcont
-  unfold IsRingBuf RingBufRep
-  icases Hrb with ⟨%aid, %am, %Eeff, %root, %basePath, %baseOff, %arr, %head,
-    %⟨hp, hov, hhead, hlen, harr, hfifo⟩, Hdata, Hhead, Hcount⟩
-  have hroot := hov.2.1; have hbp := hov.2.2.1; have hbo := hov.2.2.2.1
-  subst hroot hbp hbo
-  iapply wp_bindParams_cons 3 8 pRB (.ofPtr p) (.specified (.ptr p)) [] []
-    ringBufProg_fn_rb_size.entry ks ringBufProg_fn_rb_size.constParams (C11.encodePtr p)
-    rfl (by omega) hencP (by omega)
-  iintro !> %aidP %amP %⟨hdurP, horigP, hszP', hroP⟩ #HiP HlP HsP
-  iapply wp_bindParams_nil_any 3 [(8, aidP)] ringBufProg_fn_rb_size.entry ks
-    ringBufProg_fn_rb_size.constParams
-  iintro !>
-  let a0 : Activation := ⟨some 3, [], [(8, aidP)]⟩
-  have hfn0 : a0.fn.bind (C11.lookupFunById G.prog) = some ringBufProg_fn_rb_size := by
-    rw [hprog]; rfl
-  have hentry : ringBufProg_fn_rb_size.entry = 1 := rfl
-  rw [hentry]
-  iapply wp_transfer_enter a0 1 7 ringBufProg_fn_rb_size { scopes := [7], instr := .ret (some (.load tSize (.memberShift (.load pRB (.localAddr 8)) "ring_buffer" "count"))) }
-    { id := 7, decls := [] } ks hfn0 rfl rfl rfl rfl
-  iintro !>
-  iapply (wp_enterScope_nil a0 7 [] (.block 1) ks)
-  iintro !>
-  let a1 : Activation := ⟨some 3, [⟨7, []⟩], [(8, aidP)]⟩
-  have hfn1 : a1.fn.bind (C11.lookupFunById G.prog) = some ringBufProg_fn_rb_size := by
-    rw [hprog]; rfl
-  iapply wp_transfer_block a1 1 ks ringBufProg_fn_rb_size ringBufProg_fn_rb_size.blocks[1]
-    hfn1 rfl rfl
-  iintro !>
-  iapply wp_stmt_ret_some a1 1 _ ks ringBufProg_fn_rb_size ringBufProg_fn_rb_size.blocks[1]
-    hfn1 rfl rfl
-  iintro !>
-  have hslotP : C11.lookupSlot a1 8 = some aidP := rfl
-  have htyP : C11.lookupDeclType ringBufProg_fn_rb_size 8 = some pRB := rfl
-  have hvtaP := rb_vta_local_ptr aidP amP tRB htag hszP'
-  ihave HptP : PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB 1 (.specified (.ptr p)) $$ [HsP]
-  · unfold PointsTo; iexists aidP, 0, C11.encodePtr p
-    isplitr [HsP]
-    · ipureintro; exact ⟨hvtaP, by rw [hlenP, hszP], Examples.Basic.represents_ptr_ok G.prog.tagEnv tRB p hszP⟩
-    · iexact HsP
-  have hclRange : inRange tULong (Int.ofNat elems.length) = true :=
-    inRange_ulong_of_lt elems.length (by
-      have hcap : RB_CAPACITY = 8 := rfl
-      have hbig : 8 < 2 ^ 64 := by decide
-      omega)
-  have hvtaC := rb_vta_count false aid am Eeff tRB [] 0 htag hov
-  ihave HptC : PointsTo am Eeff (rbCountPtr aid tRB []) tSize q (.specified (.int tULong (Int.ofNat elems.length))) $$ [Hcount]
-  · iapply slice_ulong_to_wpt aid am Eeff 40 (rbCountPtr aid tRB []) q (Int.ofNat elems.length) hvtaC hclRange
-    iexact Hcount
-  have hshifts := rb_shifts_ok aid am htag
-  have hheadLen : (encodeInt tULong (Int.ofNat head)).length = 8 := encodeInt_length tULong _
-  iapply wp_expr_ro a1 _ (Frame.stmt a1 .ret :: ks)
-  simp only [tULong_eq, qNone_eq]
-  ihave HR_sz : iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB 1 (.specified (.ptr p)) ∗
-      Slice aid 32 q am Eeff (encodeInt tULong (Int.ofNat head))) $$ [HptP Hhead]
-  · iframe HptP Hhead
-  iapply wpΔ_load_int_ro_sep a1 am Eeff (rbCountPtr aid tRB []) tULong (Int.ofNat elems.length) q
-    (.memberShift (.load pRB (.localAddr 8)) "ring_buffer" "count") _
-    $$ HR_sz HptC
-  · iintro ⟨Hp, Hh⟩
-    iapply wpΔ_memberShift_ro_sep a1 (.load pRB (.localAddr 8)) "ring_buffer" "count"
-      p (rbCountPtr aid tRB []) aid 32 q am Eeff (encodeInt tULong (Int.ofNat head)) _
-      (by omega) (by rw [hp]; simpa using hshifts.2.1)
-      $$ Hp Hh
-    · iapply wpΔ_load_local_ptr_ro_sep a1 ringBufProg_fn_rb_size 8 aidP amP tRB p 1 hfn1 hslotP htyP
-    · iintro HptP' Hhead'
-      isplitr
-      · ipureintro; rfl
-      · iframe HptP' Hhead'
-  · iintro ⟨HptP', Hhead'⟩ HptC'
-    dsimp only [finish]
-    iapply wp_resume_stmt_ret
-    iintro !>
-    iapply wp_transfer_pop_empty a1 7 [] (.ret (.ofInt tULong (Int.ofNat elems.length))) ks
-      ringBufProg_fn_rb_size [] hfn1 rfl rfl (by simp [a1, C11.Activation.scopePath, C11.commonPrefixLen])
-    iintro !>
-    ihave HsaP : stackAlloc (GF := GF) (C11.initialDeclaredPtr aidP pRB) pRB $$ [HlP]
-    · unfold stackAlloc; iexists aidP, amP
-      isplitr; · ipureintro; exact ⟨rfl, hdurP, horigP, hroP⟩
-      · iframe HiP HlP
-    ihave HfbP : FullBlock aidP amP (.declared pRB) $$ [HptP']
-    · iapply rb_ptr_pt_to_fullBlock aidP amP tRB p hszP' hszP $$ HptP'
-    iapply wp_transfer_ret_param a0 8 aidP [] (.ofInt tULong (Int.ofNat elems.length)) ks
-      ringBufProg_fn_rb_size pRB amP (.declared pRB) (by omega) hfn0 rfl rfl
-      $$ HsaP HfbP
-    iintro !>
-    iapply wp_transfer_ret_done _ _ ks rfl rfl
-    iintro !>
-    dsimp only [finish]
-    iapply Hcont
-    · ipureintro; exact hlen
-    · iexists aid, am, Eeff, tRB, [], 0, arr, head
-      isplitr [Hdata Hhead' HptC']
-      · ipureintro; exact ⟨hp, hov, hhead, hlen, harr, hfifo⟩
-      · iapply rb_unpack_int_ro aid am Eeff (rbCountPtr aid tRB []) tULong q 40 (Int.ofNat elems.length)
-          (rb_loc_unique_count aid am Eeff htag) $$ HptC'
-        iintro Hcount'
-        iframe Hdata Hhead' Hcount'
+      @ Stuckness.NotStuck; ⊤ {{ Φ }} :=
+  rb_size_rep_spec hprog false p q elems ks
 
 -- -------------------------------------------------------------------------
 -- Reusable `WPΔ` Address & Ownership Helpers
 -- -------------------------------------------------------------------------
 
-/-- Evaluate `rb->head` or `rb->count` address using one live witness `Slice`. -/
-private theorem wpΔ_rb_field_addr (a : Activation) (fdef : FunDef) (didP : DeclId)
-    (aidP : AllocId) (amP : AllocMeta) (qP : Qp)
+/-- Evaluate `rb->head` or `rb->count` address using an abstract `ROEval` for `rb`
+    and one live witness `Slice`. -/
+private theorem wpΔ_rb_field_addr (a : Activation) (didP : DeclId) (RP : IProp GF)
     (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState) (offW : Nat) (qW : Qp)
     (bsW : List MemByte) (fld : String) (pField : PtrVal)
     {E : CoPset} {Φ : Val → IProp GF}
-    (hfn : a.fn.bind (C11.lookupFunById G.prog) = some fdef)
-    (hslotP : C11.lookupSlot a didP = some aidP)
-    (htyP : C11.lookupDeclType fdef didP = some pRB)
     (hneW : bsW.length > 0)
     (hms : ∀ m, C11.requireLive m aid = .ok am →
-      C11.memberShift G.prog.tagEnv m (.obj aid (.single tRB []) 0) "ring_buffer" fld = .ok pField) :
-    PointsTo (GF := GF) amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB qP
-      (.specified (.ptr (.obj aid (.single tRB []) 0))) -∗
+      C11.memberShift G.prog.tagEnv m (.obj aid (.single tRB []) 0) "ring_buffer" fld = .ok pField)
+    (hloadP : ⊢ C11.IrisLogic.ROEval (GF := GF) E a (.load pRB (.localAddr didP))
+      (.ofPtr (.obj aid (.single tRB []) 0)) RP) :
+    RP -∗
     Slice aid offW qW am Eeff bsW -∗
-    (PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB qP
-        (.specified (.ptr (.obj aid (.single tRB []) 0))) -∗
-      Slice aid offW qW am Eeff bsW -∗ Φ (.ofPtr pField)) -∗
+    (RP -∗ Slice aid offW qW am Eeff bsW -∗ Φ (.ofPtr pField)) -∗
     C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly E
       (.expr a (.memberShift (.load pRB (.localAddr didP)) "ring_buffer" fld) []) Φ := by
-  iintro HptP HsW HΦ
+  iintro HP HsW HΦ
   iapply wpΔ_memberShift_ro_sep a (.load pRB (.localAddr didP)) "ring_buffer" fld
     (.obj aid (.single tRB []) 0) pField aid offW qW am Eeff bsW _ hneW hms
-    $$ HptP HsW
-  · iapply wpΔ_load_local_ptr_ro_sep a fdef didP aidP amP tRB (.obj aid (.single tRB []) 0) qP
-      hfn hslotP htyP
+    $$ HP HsW
+  · iapply hloadP
   · iexact HΦ
 
-/-- Evaluate `rb->data[ei]` into `rbDataElemPtr aid tRB [] k` using one live witness `Slice`
-    (internally splits the witness into halves for `arrayShift` and `arrayDecay`/`memberShift`). -/
-private theorem wpΔ_rb_data_elem_addr (a : Activation) (fdef : FunDef) (didP : DeclId)
-    (aidP : AllocId) (amP : AllocMeta) (qP : Qp)
+/-- Evaluate `rb->data[ei]` into `rbDataElemPtr aid tRB [] k` using an abstract `ROEval` for `rb`
+    and one live witness `Slice` (internally splits the witness into halves for `arrayShift`
+    and `arrayDecay`/`memberShift`). -/
+private theorem wpΔ_rb_data_elem_addr (a : Activation) (didP : DeclId) (RP : IProp GF)
     (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState) (offW : Nat) (qW : Qp)
     (bsW : List MemByte) (ei : Term) (k : Nat) (R2 : IProp GF)
     {E : CoPset} {Φ : Val → IProp GF}
     (htag : G.prog.tagEnv = rbTagEnv)
-    (hfn : a.fn.bind (C11.lookupFunById G.prog) = some fdef)
-    (hslotP : C11.lookupSlot a didP = some aidP)
-    (htyP : C11.lookupDeclType fdef didP = some pRB)
     (hk : k < 8) (hneW : bsW.length > 0)
-    (hei : ⊢ R2 -∗ C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly E (.expr a ei [])
-      (fun v => iprop(⌜v = .ofInt tULong (Int.ofNat k)⌝ ∗ R2))) :
-    PointsTo (GF := GF) amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB qP
-      (.specified (.ptr (.obj aid (.single tRB []) 0))) -∗
+    (hloadP : ⊢ C11.IrisLogic.ROEval (GF := GF) E a (.load pRB (.localAddr didP))
+      (.ofPtr (.obj aid (.single tRB []) 0)) RP)
+    (hei : ⊢ C11.IrisLogic.ROEval (GF := GF) E a ei (.ofInt tULong (Int.ofNat k)) R2) :
+    RP -∗
     Slice aid offW qW am Eeff bsW -∗
     R2 -∗
-    (PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB qP
-        (.specified (.ptr (.obj aid (.single tRB []) 0))) -∗
-      Slice aid offW qW am Eeff bsW -∗ R2 -∗ Φ (.ofPtr (rbDataElemPtr aid tRB [] k))) -∗
+    (RP -∗ Slice aid offW qW am Eeff bsW -∗ R2 -∗ Φ (.ofPtr (rbDataElemPtr aid tRB [] k))) -∗
     C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly E
       (.expr a (.arrayShift (.arrayDecay (.memberShift (.load pRB (.localAddr didP)) "ring_buffer" "data")) ei) []) Φ := by
   have hsh := rb_shifts_ok aid am htag
   have hsm := Slice_split_merge (GF := GF) aid offW am Eeff bsW (Qp.half qW) (Qp.half qW)
   have hmp := hsm.mp; rw [Qp.half_add_half qW] at hmp
   have hmpr := hsm.mpr; rw [Qp.half_add_half qW] at hmpr
-  iintro HptP HsW HR2 HΦ
+  iintro HP HsW HR2 HΦ
   icases hmp $$ HsW with ⟨Hs1, Hs2⟩
-  ihave HR1 : iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB qP
-        (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-      Slice aid offW (Qp.half qW) am Eeff bsW) $$ [HptP Hs1]
-  · iframe HptP Hs1
+  ihave HR1 : iprop(RP ∗ Slice aid offW (Qp.half qW) am Eeff bsW) $$ [HP Hs1]
+  · iframe HP Hs1
   iapply wpΔ_arrayShift_ro_sep a
     (.arrayDecay (.memberShift (.load pRB (.localAddr didP)) "ring_buffer" "data")) ei
     (rbDataElemPtr aid tRB [] 0) (rbDataElemPtr aid tRB [] k) tULong (Int.ofNat k)
     aid offW (Qp.half qW) am Eeff bsW
-    iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB qP
-        (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-     Slice aid offW (Qp.half qW) am Eeff bsW)
+    iprop(RP ∗ Slice aid offW (Qp.half qW) am Eeff bsW)
     R2 hneW (hsh.2.2.2.2 k hk)
     $$ HR1 HR2 Hs2
   · iintro ⟨Hp, Hs1'⟩
@@ -1457,22 +1133,18 @@ private theorem wpΔ_rb_data_elem_addr (a : Activation) (fdef : FunDef) (didP : 
     have hmp1 := hsm1.mp; rw [Qp.half_add_half (Qp.half qW)] at hmp1
     have hmpr1 := hsm1.mpr; rw [Qp.half_add_half (Qp.half qW)] at hmpr1
     icases hmp1 $$ Hs1' with ⟨Hs1a, Hs1b⟩
-    ihave HR1a : iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB qP
-          (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-        Slice aid offW (Qp.half (Qp.half qW)) am Eeff bsW) $$ [Hp Hs1a]
+    ihave HR1a : iprop(RP ∗ Slice aid offW (Qp.half (Qp.half qW)) am Eeff bsW) $$ [Hp Hs1a]
     · iframe Hp Hs1a
     iapply wpΔ_arrayDecay_ro_sep a
       (.memberShift (.load pRB (.localAddr didP)) "ring_buffer" "data")
       (rbDataFieldPtr aid tRB []) (rbDataElemPtr aid tRB [] 0)
       aid offW (Qp.half (Qp.half qW)) am Eeff bsW
-      iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB qP
-          (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-       Slice aid offW (Qp.half (Qp.half qW)) am Eeff bsW)
+      iprop(RP ∗ Slice aid offW (Qp.half (Qp.half qW)) am Eeff bsW)
       hneW hsh.2.2.2.1
       $$ HR1a Hs1b
     · iintro ⟨Hp', Hs1a'⟩
-      iapply wpΔ_rb_field_addr a fdef didP aidP amP qP aid am Eeff offW (Qp.half (Qp.half qW)) bsW
-        "data" (rbDataFieldPtr aid tRB []) hfn hslotP htyP hneW hsh.2.2.1
+      iapply wpΔ_rb_field_addr a didP RP aid am Eeff offW (Qp.half (Qp.half qW)) bsW
+        "data" (rbDataFieldPtr aid tRB []) hneW hsh.2.2.1 hloadP
         $$ Hp' Hs1a'
       iintro Hp'' Hs1a''
       isplitr
@@ -1496,35 +1168,17 @@ private theorem rb_PointsTo_split_half (am : AllocMeta) (Eeff : EffTypeState) (p
     (τ : CType) (v : LoadedVal) :
     PointsTo (GF := GF) am Eeff p τ 1 v ⊢
       PointsTo am Eeff p τ (Qp.half 1) v ∗ PointsTo am Eeff p τ (Qp.half 1) v := by
-  unfold PointsTo
-  iintro ⟨%aid, %off, %bs, %hv, Hsl⟩
-  have hsm := (Slice_split_merge (GF := GF) aid off am Eeff bs (Qp.half 1) (Qp.half 1)).mp
-  rw [Qp.half_add_half 1] at hsm
-  icases hsm $$ Hsl with ⟨H1, H2⟩
-  isplitl [H1]
-  · iexists aid, off, bs; isplitr; · ipureintro; exact hv
-    · iexact H1
-  · iexists aid, off, bs; isplitr; · ipureintro; exact hv
-    · iexact H2
+  have h := (C11.IrisLogic.PointsTo_split_merge (GF := GF) am Eeff p τ v (Qp.half 1) (Qp.half 1)).mp
+  rwa [Qp.half_add_half 1] at h
 
 private theorem rb_PointsTo_merge_half (am : AllocMeta) (Eeff : EffTypeState) (p : PtrVal)
-    (τ : CType) (v : LoadedVal) (aid : AllocId) (off : Nat) (bs : List MemByte)
-    (hloc : ∀ a' o', C11.IrisLogic.validTypedAccess G.prog.tagEnv am Eeff p τ a' o' → a' = aid ∧ o' = off)
-    (hrep : ∀ bs', C11.Represents G.prog.tagEnv τ bs' v → bs' = bs) :
+    (τ : CType) (v : LoadedVal) (_aid : AllocId) (_off : Nat) (_bs : List MemByte)
+    (_hloc : ∀ a' o', C11.IrisLogic.validTypedAccess G.prog.tagEnv am Eeff p τ a' o' → a' = _aid ∧ o' = _off)
+    (_hrep : ∀ bs', C11.Represents G.prog.tagEnv τ bs' v → bs' = _bs) :
     PointsTo (GF := GF) am Eeff p τ (Qp.half 1) v ∗ PointsTo am Eeff p τ (Qp.half 1) v ⊢
       PointsTo am Eeff p τ 1 v := by
-  unfold PointsTo
-  iintro ⟨⟨%a1, %o1, %bs1, %⟨hv1, hlen1, hr1⟩, Hs1⟩, ⟨%a2, %o2, %bs2, %⟨hv2, _, hr2⟩, Hs2⟩⟩
-  obtain ⟨ha1, ho1⟩ := hloc a1 o1 hv1; subst a1; subst o1
-  obtain ⟨ha2, ho2⟩ := hloc a2 o2 hv2; subst a2; subst o2
-  have hb1 := hrep bs1 hr1; subst bs1
-  have hb2 := hrep bs2 hr2; subst bs2
-  have hmpr := (Slice_split_merge (GF := GF) aid off am Eeff bs (Qp.half 1) (Qp.half 1)).mpr
-  rw [Qp.half_add_half 1] at hmpr
-  iexists aid, off, bs
-  isplitr
-  · ipureintro; exact ⟨hv1, hlen1, hr1⟩
-  · iapply hmpr; iframe Hs1 Hs2
+  have h := (C11.IrisLogic.PointsTo_split_merge (GF := GF) am Eeff p τ v (Qp.half 1) (Qp.half 1)).mpr
+  rwa [Qp.half_add_half 1] at h
 
 private theorem rb_wpt_to_pt (am : AllocMeta) (Eeff : EffTypeState) (p : PtrVal)
     (τ : CType) (q : Qp) (v : LoadedVal) :
@@ -1610,23 +1264,8 @@ private theorem wp_store_compat_read_self (a : Activation) (am : AllocMeta) (Eef
     iapply C11.IrisLogic.wp_store_unseq_val a am Eeff p τ oldV newV newBs hl hr pl pr []
       hnoConf hnotConst henc hlen_new hrep_new hstore_eff $$ Hwpt
     iintro !> HwptNew
-    dsimp only [finish]
-    iapply wp_val
+    c11_val
     iapply Hcont $$ HR1' HR2' HwptNew
-
-/-- Continuation-stack version of `wp_cfg_invariants` (works inside any callee frame `ks`). -/
-private theorem wp_cfg_invariants_ks (ks : List Frame) (I : C11.BlockId → Activation → IProp GF)
-    {s : Stuckness} {E : CoPset} {Φ : Val → IProp GF}
-    (hstep : ∀ pc a,
-      (∀ pc' a', ▷ (I pc' a' -∗ WP (ExecExpr.stmt a' pc' ks) @ s; E {{ Φ }})) -∗
-      I pc a -∗ WP (ExecExpr.stmt a pc ks) @ s; E {{ Φ }}) :
-    ∀ pc a, I pc a ⊢ WP (ExecExpr.stmt a pc ks) @ s; E {{ Φ }} := by
-  intro pc a
-  iintro HI
-  iloeb as IH generalizing %pc %a
-  iapply hstep pc a $$ [] HI
-  iintro %pc' %a' !> HI'
-  iapply IH $$ HI'
 
 -- -------------------------------------------------------------------------
 -- Modular Spec 2: `rb_init`
@@ -1647,8 +1286,10 @@ theorem rb_init_spec (hprog : G.prog = ringBufProg)
   have hszU : sizeof G.prog.tagEnv tUInt32 = 4 := by rw [htag]; decide
   have halignL : max 1 (alignof G.prog.tagEnv tSize) = 8 := by rw [htag]; decide
   have hencP : C11.encodeObj G.prog.tagEnv pRB (.specified (.ptr p)) = some (C11.encodePtr p) :=
-    Examples.Basic.encodeObj_ptr_ok G.prog.tagEnv tRB p
+    Examples.Common.encodeObj_ptr_ok G.prog.tagEnv tRB p
   have hlenP : (C11.encodePtr p).length = 8 := C11.encodePtr_length p
+  have hrepP : C11.Represents G.prog.tagEnv pRB (C11.encodePtr p) (.specified (.ptr p)) :=
+    Examples.Common.represents_ptr_ok G.prog.tagEnv tRB p hszP
   have h0L : inRange tULong 0 = true := by decide
   have h8L : inRange tULong 8 = true := by decide
   have h1L : inRange tULong 1 = true := by decide
@@ -1672,15 +1313,17 @@ theorem rb_init_spec (hprog : G.prog = ringBufProg)
   subst hroot hbp hbo hp
   have hsh := rb_shifts_ok aid am htag
   have hnc := rb_notConst_field true am Eeff tRB [] 0 hov htag
-  -- Bind parameter `rb` (did 1)
-  iapply wp_bindParams_cons 0 1 pRB (.ofPtr (PtrVal.obj aid (.single tRB []) 0)) (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) [] []
-    ringBufProg_fn_rb_init.entry ks ringBufProg_fn_rb_init.constParams (C11.encodePtr (PtrVal.obj aid (.single tRB []) 0))
-    rfl (by omega) hencP (by omega)
-  iintro !> %aidP %amP %⟨hdurP, horigP, hszP', hroP⟩ #HiP HlP HsP
-  iapply wp_bindParams_nil_any 0 [(1, aidP)] ringBufProg_fn_rb_init.entry ks
+  -- Bind parameter `rb` (did 1) as bundled `Var`
+  iapply wp_bindParams_cons_var 0 1 pRB (.ofPtr (PtrVal.obj aid (.single tRB []) 0))
+    (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) [] []
+    ringBufProg_fn_rb_init.entry ks ringBufProg_fn_rb_init.constParams
+    (C11.encodePtr (PtrVal.obj aid (.single tRB []) 0))
+    rfl (by omega) hencP (by omega) hrepP
+  iintro !> %slP %⟨hdP, htP, _hroP⟩ HvarP
+  iapply wp_bindParams_nil_any 0 [(1, slP.aid)] ringBufProg_fn_rb_init.entry ks
     ringBufProg_fn_rb_init.constParams
   iintro !>
-  let a0 : Activation := ⟨some 0, [], [(1, aidP)]⟩
+  let a0 : Activation := ⟨some 0, [], [(1, slP.aid)]⟩
   have hfn0 : a0.fn.bind (C11.lookupFunById G.prog) = some ringBufProg_fn_rb_init := by
     rw [hprog]; rfl
   have hentry : ringBufProg_fn_rb_init.entry = 6 := rfl
@@ -1690,33 +1333,26 @@ theorem rb_init_spec (hprog : G.prog = ringBufProg)
   iintro !>
   iapply wp_enterScope_nil
   iintro !>
-  let a1 : Activation := ⟨some 0, [⟨1, []⟩], [(1, aidP)]⟩
+  let a1 : Activation := ⟨some 0, [⟨1, []⟩], [(1, slP.aid)]⟩
   have hfn1 : a1.fn.bind (C11.lookupFunById G.prog) = some ringBufProg_fn_rb_init := by rw [hprog]; rfl
-  have hslotP1 : C11.lookupSlot a1 1 = some aidP := rfl
-  have htyP : C11.lookupDeclType ringBufProg_fn_rb_init 1 = some pRB := rfl
-  have htyI : C11.lookupDeclType ringBufProg_fn_rb_init 2 = some tSize := rfl
-  have hvtaP := rb_vta_local_ptr aidP amP tRB htag hszP'
-  ihave HptP : PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB 1 (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) $$ [HsP]
-  · unfold PointsTo; iexists aidP, 0, C11.encodePtr (PtrVal.obj aid (.single tRB []) 0)
-    isplitr [HsP]
-    · ipureintro; exact ⟨hvtaP, by rw [hlenP, hszP], Examples.Basic.represents_ptr_ok G.prog.tagEnv tRB (PtrVal.obj aid (.single tRB []) 0) hszP⟩
-    · iexact HsP
+  have hloadP1 : ⊢ ROEval (GF := GF) ⊤ a1 (.load pRB (.localAddr 1))
+      (.ofPtr (.obj aid (.single tRB []) 0))
+      (Var slP (.specified (.ptr (.obj aid (.single tRB []) 0)))) := by
+    simpa only [hdP] using roEval_load_var_ptr a1 slP qNone tRB (.obj aid (.single tRB []) 0)
+      ringBufProg_fn_rb_init htP hfn1 (by rw [hdP]; rfl) (by rw [hdP]; rfl)
   -- Block 6: rb->head = (ulong)(0)
-  iapply wp_transfer_block a1 6 ks ringBufProg_fn_rb_init ringBufProg_fn_rb_init.blocks[6] hfn1 rfl rfl
-  iintro !>
-  iapply wp_stmt_eval a1 6 5 _ ks ringBufProg_fn_rb_init ringBufProg_fn_rb_init.blocks[6] hfn1 rfl rfl
-  iintro !>
-  simp only [tULong_eq, tInt_eq, qNone_eq]
+  c11_cfg
+  simp only [qNone_eq]
   icases rb_wpt_to_pt am Eeff (rbCountPtr aid tRB []) tSize 1 lvCount $$ HcountRaw with ⟨_, HptC_raw⟩
   icases rb_pt_unpack am Eeff (rbCountPtr aid tRB []) tSize 1 lvCount $$ HptC_raw with ⟨%aC, %oC, %bsC, %⟨hvC, hlenC, hrC⟩, HsC⟩
   have ⟨haC, hoC⟩ := rb_loc_unique_count aid am Eeff htag aC oC hvC
   subst aC oC
-  ihave HR_bb6 : iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB 1 (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) ∗
-      Slice aid 40 1 am Eeff bsC) $$ [HptP HsC]
-  · iframe HptP HsC
+  ihave HR_bb6 : iprop(Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
+      Slice aid 40 1 am Eeff bsC) $$ [HvarP HsC]
+  · iframe HvarP HsC
   iapply wp_store_ro_sep a1 am Eeff (rbHeadPtr aid tRB []) tSize lvHead (.specified (.int tULong 0))
     (encodeInt tULong 0) _ _ (Frame.stmt a1 (.next 5) :: ks)
-    iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB 1 (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) ∗
+    iprop(Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
      Slice aid 40 1 am Eeff bsC) iprop(emp)
     (fun aid' dom idx heq => by
       have ha : aid' = aid := by simp [rbHeadPtr] at heq; exact heq.1.symm
@@ -1725,27 +1361,21 @@ theorem rb_init_spec (hprog : G.prog = ringBufProg)
     $$ HR_bb6 [] HheadRaw
   · itrivial
   · iintro ⟨Hp, Hc⟩
-    iapply wpΔ_rb_field_addr a1 ringBufProg_fn_rb_init 1 aidP amP 1 aid am Eeff 40 1 bsC
-      "head" (rbHeadPtr aid tRB []) hfn1 hslotP1 htyP (by rw [hlenC, hszL]; omega)
-      (by simpa using hsh.1)
+    iapply wpΔ_rb_field_addr a1 1 _ aid am Eeff 40 1 bsC
+      "head" (rbHeadPtr aid tRB []) (by rw [hlenC, hszL]; omega)
+      (by simpa using hsh.1) hloadP1
       $$ Hp Hc
     iintro Hp' Hc'
     isplitr; · ipureintro; rfl
     · iframe Hp' Hc'
   · iintro _
     rw [show Val.loaded (.specified (.int tULong 0)) = .ofInt tULong (C11.convInt tULong 0) from rfl]
-    iapply wpΔ_convInt_val_ro a1 tULong tInt 0 iprop(emp) (by decide)
-    itrivial
-  · iintro ⟨HptP, HsC⟩ _ HheadWpt
+    c11_pures; isplitr; (ipureintro; rfl); itrivial
+  · iintro ⟨HvarP, HsC⟩ _ HheadWpt
     dsimp only [finish]
-    iapply wp_resume_stmt_next
-    iintro !>
+    c11_cfg
     -- Block 5: rb->count = (ulong)(0)
-    iapply wp_transfer_block a1 5 ks ringBufProg_fn_rb_init ringBufProg_fn_rb_init.blocks[5] hfn1 rfl rfl
-    iintro !>
-    iapply wp_stmt_eval a1 5 2 _ ks ringBufProg_fn_rb_init ringBufProg_fn_rb_init.blocks[5] hfn1 rfl rfl
-    iintro !>
-    simp only [tULong_eq, tInt_eq, qNone_eq]
+    simp only [qNone_eq]
     iapply rb_unpack_int aid am Eeff (rbHeadPtr aid tRB []) tULong 32 0
       (rb_loc_unique_head aid am Eeff htag) $$ HheadWpt
     iintro HsHead
@@ -1754,12 +1384,12 @@ theorem rb_init_spec (hprog : G.prog = ringBufProg)
       isplitr; · ipureintro; exact hro
       · iexists aid, 40, bsC; isplitr; · ipureintro; exact ⟨hvC, hlenC, hrC⟩
         · iexact HsC
-    ihave HR_bb5 : iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB 1 (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) ∗
-        Slice aid 32 1 am Eeff (encodeInt tULong 0)) $$ [HptP HsHead]
-    · iframe HptP HsHead
+    ihave HR_bb5 : iprop(Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
+        Slice aid 32 1 am Eeff (encodeInt tULong 0)) $$ [HvarP HsHead]
+    · iframe HvarP HsHead
     iapply wp_store_ro_sep a1 am Eeff (rbCountPtr aid tRB []) tSize lvCount (.specified (.int tULong 0))
       (encodeInt tULong 0) _ _ (Frame.stmt a1 (.next 2) :: ks)
-      iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB 1 (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) ∗
+      iprop(Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
        Slice aid 32 1 am Eeff (encodeInt tULong 0)) iprop(emp)
       (fun aid' dom idx heq => by
         have ha : aid' = aid := by simp [rbCountPtr] at heq; exact heq.1.symm
@@ -1768,84 +1398,77 @@ theorem rb_init_spec (hprog : G.prog = ringBufProg)
       $$ HR_bb5 [] HcountWpt
     · itrivial
     · iintro ⟨Hp, Hh⟩
-      iapply wpΔ_rb_field_addr a1 ringBufProg_fn_rb_init 1 aidP amP 1 aid am Eeff 32 1 (encodeInt tULong 0)
-        "count" (rbCountPtr aid tRB []) hfn1 hslotP1 htyP (by rw [hlen0L]; omega)
-        (by simpa using hsh.2.1)
+      iapply wpΔ_rb_field_addr a1 1 _ aid am Eeff 32 1 (encodeInt tULong 0)
+        "count" (rbCountPtr aid tRB []) (by rw [hlen0L]; omega)
+        (by simpa using hsh.2.1) hloadP1
         $$ Hp Hh
       iintro Hp' Hh'
       isplitr; · ipureintro; rfl
       · iframe Hp' Hh'
     · iintro _
       rw [show Val.loaded (.specified (.int tULong 0)) = .ofInt tULong (C11.convInt tULong 0) from rfl]
-      iapply wpΔ_convInt_val_ro a1 tULong tInt 0 iprop(emp) (by decide)
-      itrivial
-    · iintro ⟨HptP, HsHead⟩ _ HcountWpt
+      c11_pures; isplitr; (ipureintro; rfl); itrivial
+    · iintro ⟨HvarP, HsHead⟩ _ HcountWpt
       dsimp only [finish]
-      iapply wp_resume_stmt_next
-      iintro !>
-      -- Enter for-loop scope 3 (decl 2 : size_t) -> Block 2: init i = (ulong)(0)
-      iapply wp_transfer_enter a1 2 3 ringBufProg_fn_rb_init ringBufProg_fn_rb_init.blocks[2]
-        { id := 3, decls := [(2, tSize)] } ks hfn1 rfl rfl rfl rfl
-      iintro !>
-      iapply wp_enterScope_cons a1 3 2 tSize [] [] (.block 2) ks (by omega)
-      iintro !> %aidI %amI %⟨hdurI, horigI, hszI, halI, hroI⟩ HsaI HsI
+      c11_cfg
+      -- Enter for-loop scope 3 (decl 2 : size_t) as bundled `VarRaw` -> Block 2: init i = (ulong)(0)
+      iapply wp_enterScope_cons_raw a1 3 2 tSize [] [] (.block 2) ks (by omega)
+      iintro !> %slI %⟨hdI, htI, hroI⟩ HrawI
       iapply wp_enterScope_nil
       iintro !>
-      let a3 : Activation := ⟨some 0, [⟨3, [(2, aidI)]⟩, ⟨1, []⟩], [(1, aidP)]⟩
-      let a2 : Activation := ⟨some 0, [⟨2, []⟩, ⟨3, [(2, aidI)]⟩, ⟨1, []⟩], [(1, aidP)]⟩
+      have hroIF : slI.ro = false := by simpa using hroI
+      let a3 : Activation := ⟨some 0, [⟨3, [(2, slI.aid)]⟩, ⟨1, []⟩], [(1, slP.aid)]⟩
+      let a2 : Activation := ⟨some 0, [⟨2, []⟩, ⟨3, [(2, slI.aid)]⟩, ⟨1, []⟩], [(1, slP.aid)]⟩
       have hfn3 : a3.fn.bind (C11.lookupFunById G.prog) = some ringBufProg_fn_rb_init := by rw [hprog]; rfl
       have hfn2 : a2.fn.bind (C11.lookupFunById G.prog) = some ringBufProg_fn_rb_init := by rw [hprog]; rfl
-      have hslotP2 : C11.lookupSlot a2 1 = some aidP := rfl
-      have hslotI3 : C11.lookupSlot a3 2 = some aidI := rfl
-      have hslotI2 : C11.lookupSlot a2 2 = some aidI := rfl
-      have hvtaI := rb_vta_local_int aidI amI tULong 8 hszL halignL htag hszI (by omega)
-      iapply wp_transfer_block a3 2 ks ringBufProg_fn_rb_init ringBufProg_fn_rb_init.blocks[2] hfn3 rfl rfl
-      iintro !>
-      iapply wp_stmt_init a3 2 1 2 _ ks ringBufProg_fn_rb_init ringBufProg_fn_rb_init.blocks[2] hfn3 rfl rfl
-      iintro !>
-      simp only [tULong_eq, tInt_eq]
-      iapply wp_convInt_val a3 tULong tInt 0 (Frame.stmt a3 (.initDecl 2 1) :: ks) (by decide)
-      dsimp only [finish]
+      have hloadP2 : ⊢ ROEval (GF := GF) ⊤ a2 (.load pRB (.localAddr 1))
+          (.ofPtr (.obj aid (.single tRB []) 0))
+          (Var slP (.specified (.ptr (.obj aid (.single tRB []) 0)))) := by
+        simpa only [hdP] using roEval_load_var_ptr a2 slP qNone tRB (.obj aid (.single tRB []) 0)
+          ringBufProg_fn_rb_init htP hfn2 (by rw [hdP]; rfl) (by rw [hdP]; rfl)
+      c11_cfg
+      c11_step; c11_step; c11_step
       rw [show Val.ofInt tULong (C11.convInt tULong 0) = Val.loaded (.specified (.int tULong 0)) from rfl]
-      iapply wp_resume_initDecl a3 2 1 ringBufProg_fn_rb_init aidI amI tSize
-        (List.replicate (sizeof G.prog.tagEnv tSize) .unspec) (encodeInt tULong 0) (.specified (.int tULong 0)) ks
-        hfn3 hslotI3 htyI (by rw [hszI]) (by omega) (by rw [halignL, halI]; omega)
-        (by simp [hszI]) henc0L (by rw [hlen0L, hszI, hszL])
-        $$ HsI
-      iintro !> HsI0
+      rw [← hdI, show ({ fn := a1.fn, scopes := { id := 3, slots := [(slI.did, slI.aid)] } :: a1.scopes, params := a1.params } : Activation) = a3 by simp [a1, a3, hdI]]
+      iapply wp_resume_initDecl_var a3 slI 1 ringBufProg_fn_rb_init
+        (.specified (.int tULong 0)) (encodeInt tULong 0) ks
+        hfn3 (by rw [hdI]; rfl) (by rw [hdI, htI]; rfl)
+        (by rw [htI]; exact henc0L) (by rw [htI, hlen0L, hszL]) (by rw [htI]; exact hrep0L)
+        $$ HrawI
+      iintro !> HvarI0
       iapply rb_unpack_int aid am Eeff (rbCountPtr aid tRB []) tULong 40 0
         (rb_loc_unique_count aid am Eeff htag) $$ HcountWpt
       iintro HsCount
       ihave Hinit0 : RBDataInitLoop aid am Eeff tRB [] 0 0 $$ [HdataRaw]
       · iapply RBDataInitLoop_zero; iexact HdataRaw
-      ihave HsaP : stackAlloc (GF := GF) (C11.initialDeclaredPtr aidP pRB) pRB $$ [HlP]
-      · unfold stackAlloc; iexists aidP, amP
-        isplitr; · ipureintro; exact ⟨rfl, hdurP, horigP, hroP⟩
-        · iframe HiP HlP
       let Qpost : IProp GF := iprop(WritableRingBuf (PtrVal.obj aid (.single tRB []) 0) [] -∗
         WP (finish .unit ks) @ Stuckness.NotStuck; ⊤ {{ Φ }})
       -- Loop invariant over bb1: `for (size_t i = 0; i < 8; i++) { rb->data[i] = 0; }`
-      let I : C11.BlockId → Activation → IProp GF := fun pc act => iprop(
-        ∃ k : Nat, ⌜pc = 1 ∧ act = a3 ∧ k ≤ 8⌝ ∗
+      let I : IProp GF := iprop(
+        ∃ k : Nat, ⌜k ≤ 8⌝ ∗
           RBDataInitLoop aid am Eeff tRB [] 0 k ∗
           Slice aid 32 1 am Eeff (encodeInt tULong 0) ∗
           Slice aid 40 1 am Eeff (encodeInt tULong 0) ∗
-          Slice aidI 0 1 amI (.declared tSize) (encodeInt tULong (Int.ofNat k)) ∗
-          stackAlloc (C11.initialDeclaredPtr aidI tSize) tSize ∗
-          PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB 1 (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) ∗
-          stackAlloc (C11.initialDeclaredPtr aidP pRB) pRB ∗ Qpost)
+          Var slI (.specified (.int tULong (Int.ofNat k))) ∗
+          Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
+          Qpost)
       iapply wp_transfer_block a3 1 ks ringBufProg_fn_rb_init ringBufProg_fn_rb_init.blocks[1] hfn3 rfl rfl
       iintro !>
-      iapply (wp_cfg_invariants_ks ks I ?_ 1 a3)
-      · intro pc act
-        iintro IH ⟨%k, %⟨hpc, hact, hk8⟩, Hloop, HsH, HsC, HsIk, HsaI, HptP, HsaP, Hcont⟩
-        subst hpc hact
+      iapply (wp_header_ks ks 1 a3 I ?_)
+      · iintro IH ⟨%k, %hk8, Hloop, HsH, HsC, HvarIk, HvarP, Hcont⟩
         have hkL : inRange tULong (Int.ofNat k) = true := inRange_ulong_of_lt k (by
           have hbig : 8 < 2 ^ 64 := by decide
           omega)
-        ihave HptIk : PointsTo amI (.declared tSize) (C11.initialDeclaredPtr aidI tSize) tSize 1 (.specified (.int tULong (Int.ofNat k))) $$ [HsIk]
-        · iapply slice_ulong_to_wpt aidI amI (.declared tSize) 0 (C11.initialDeclaredPtr aidI tSize) 1 (Int.ofNat k) hvtaI hkL
-          iexact HsIk
+        have hloadI3 : ⊢ ROEval (GF := GF) ⊤ a3 (.load tSize (.localAddr 2))
+            (.ofInt tULong (Int.ofNat k))
+            (Var slI (.specified (.int tULong (Int.ofNat k)))) := by
+          simpa only [hdI] using roEval_load_var_int a3 slI tULong (Int.ofNat k)
+            ringBufProg_fn_rb_init htI hfn3 (by rw [hdI]; rfl) (by rw [hdI]; rfl)
+        have hloadI2 : ⊢ ROEval (GF := GF) ⊤ a2 (.load tSize (.localAddr 2))
+            (.ofInt tULong (Int.ofNat k))
+            (Var slI (.specified (.int tULong (Int.ofNat k)))) := by
+          simpa only [hdI] using roEval_load_var_int a2 slI tULong (Int.ofNat k)
+            ringBufProg_fn_rb_init htI hfn2 (by rw [hdI]; rfl) (by rw [hdI]; rfl)
         iapply wp_stmt_branch a3 1 4 0 _ ks ringBufProg_fn_rb_init ringBufProg_fn_rb_init.blocks[1] hfn3 rfl rfl
         iintro !>
         iapply wp_expr_ro a3 _ (Frame.stmt a3 (.branch 4 0) :: ks)
@@ -1853,14 +1476,14 @@ theorem rb_init_spec (hprog : G.prog = ringBufProg)
         iapply wpΔ_binOp_ro a3 .lt tULong _ _ (.ofInt tULong (Int.ofNat k)) (.ofInt tULong 8)
           (.ofInt tInt (if Int.ofNat k < 8 then 1 else 0)) _ iprop(emp)
           (evalTermBinOp_lt_ulong (Int.ofNat k) 8 hkL h8L)
-          $$ HptIk []
+          $$ HvarIk []
         · itrivial
-        · iapply wpΔ_load_local_ulong_ro_sep a3 ringBufProg_fn_rb_init 2 aidI amI (Int.ofNat k) 1 hfn3 hslotI3 htyI
+        · iapply hloadI3
         · iintro _
           rw [show Val.ofInt tULong 8 = .ofInt tULong (C11.convInt tULong 8) from rfl]
           iapply wpΔ_convInt_val_ro a3 tULong tInt 8 iprop(emp) (by decide)
           itrivial
-        · iintro HptIk _
+        · iintro HvarIk _
           dsimp only [finish]
           by_cases hlt : k < 8
           · have hltI : Int.ofNat k < (8 : Int) := Int.ofNat_lt.mpr hlt
@@ -1880,19 +1503,19 @@ theorem rb_init_spec (hprog : G.prog = ringBufProg)
             -- Block 4: rb->data[i] = (uint)(0)
             iapply wp_stmt_eval a2 4 3 _ ks ringBufProg_fn_rb_init ringBufProg_fn_rb_init.blocks[4] hfn2 rfl rfl
             iintro !>
-            simp only [tULong_eq, tUInt_eq, tInt_eq, qNone_eq]
-            unfold RBDataInitLoop
+            simp only [tULong_eq, tUInt_eq, qNone_eq]
+            unfold RBDataInitLoop ArrayInitLoop
             icases Hloop with ⟨Hdone, Hrem⟩
             icases RBDataRawFrom_pop aid am Eeff tRB [] k hlt $$ Hrem with ⟨⟨%lvk, HwptK⟩, Hrem'⟩
-            ihave HR_bb4 : iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB 1 (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) ∗
+            ihave HR_bb4 : iprop(Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
                 Slice aid 32 1 am Eeff (encodeInt tULong 0) ∗
-                PointsTo amI (.declared tSize) (C11.initialDeclaredPtr aidI tSize) tSize 1 (.specified (.int tULong (Int.ofNat k)))) $$ [HptP HsH HptIk]
-            · iframe HptP HsH HptIk
+                Var slI (.specified (.int tULong (Int.ofNat k)))) $$ [HvarP HsH HvarIk]
+            · iframe HvarP HsH HvarIk
             iapply wp_store_ro_sep a2 am Eeff (rbDataElemPtr aid tRB [] k) tUInt32 lvk
               (.specified (.int tUInt 0)) (encodeInt tUInt 0) _ _ (Frame.stmt a2 (.next 3) :: ks)
-              iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB 1 (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) ∗
+              iprop(Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
                Slice aid 32 1 am Eeff (encodeInt tULong 0) ∗
-               PointsTo amI (.declared tSize) (C11.initialDeclaredPtr aidI tSize) tSize 1 (.specified (.int tULong (Int.ofNat k))))
+               Var slI (.specified (.int tULong (Int.ofNat k))))
               iprop(emp)
               (fun aid' dom idx heq => by
                 have ha : aid' = aid := by simp [rbDataElemPtr] at heq; exact heq.1.symm
@@ -1901,30 +1524,26 @@ theorem rb_init_spec (hprog : G.prog = ringBufProg)
               $$ HR_bb4 [] HwptK
             · itrivial
             · iintro ⟨Hp, Hh, Hi⟩
-              iapply wpΔ_rb_data_elem_addr a2 ringBufProg_fn_rb_init 1 aidP amP 1 aid am Eeff 32 1
-                (encodeInt tULong 0) (.load tSize (.localAddr 2)) k _ htag hfn2 hslotP2 htyP hlt (by rw [hlen0L]; omega)
-                (wpΔ_load_local_ulong_ro_sep a2 ringBufProg_fn_rb_init 2 aidI amI (Int.ofNat k) 1 hfn2 hslotI2 htyI)
+              iapply wpΔ_rb_data_elem_addr a2 1 _ aid am Eeff 32 1
+                (encodeInt tULong 0) (.load tSize (.localAddr 2)) k _ htag hlt (by rw [hlen0L]; omega)
+                hloadP2 hloadI2
                 $$ Hp Hh Hi
               iintro Hp' Hh' Hi'
               isplitr; · ipureintro; rfl
               · iframe Hp' Hh' Hi'
             · iintro _
+              rw [show ({ signedness := .signed, rank := .int } : IntType) = tInt from rfl]
               rw [show Val.loaded (.specified (.int tUInt 0)) = .ofInt tUInt (C11.convInt tUInt 0) from rfl]
               iapply wpΔ_convInt_val_ro a2 tUInt tInt 0 iprop(emp) (by decide)
               itrivial
-            · iintro ⟨HptP, HsH, HptIk⟩ _ HwptK0
+            · iintro ⟨HvarP, HsH, HvarIk⟩ _ HwptK0
               dsimp only [finish]
-              iapply wp_resume_stmt_next
-              iintro !>
+              c11_cfg
               -- Exit scope 2 -> Block 3 (in scope 3): i = i + (ulong) 1
-              iapply wp_transfer_pop_empty a2 2 [⟨3, [(2, aidI)]⟩, ⟨1, []⟩] (.block 3) ks
+              iapply wp_transfer_pop_empty a2 2 [⟨3, [(2, slI.aid)]⟩, ⟨1, []⟩] (.block 3) ks
                 ringBufProg_fn_rb_init [1, 3] hfn2 rfl rfl (by simp [a2, C11.Activation.scopePath, C11.commonPrefixLen])
               iintro !>
-              iapply wp_transfer_block a3 3 ks ringBufProg_fn_rb_init ringBufProg_fn_rb_init.blocks[3] hfn3 rfl rfl
-              iintro !>
-              iapply wp_stmt_eval a3 3 1 _ ks ringBufProg_fn_rb_init ringBufProg_fn_rb_init.blocks[3] hfn3 rfl rfl
-              iintro !>
-              simp only [tULong_eq]
+              c11_cfg
               have hbig : 8 < 2 ^ 64 := by decide
               have hk1L : inRange tULong (Int.ofNat (k + 1)) = true := inRange_ulong_of_lt (k + 1) (by omega)
               have hwrap : wrapUnsigned 64 (Int.ofNat k + 1) = Int.ofNat (k + 1) := by
@@ -1933,33 +1552,41 @@ theorem rb_init_spec (hprog : G.prog = ringBufProg)
               have hevalInc : C11.evalTermBinOp .add tULong (.ofInt tULong (Int.ofNat k)) (.ofInt tULong 1) =
                   .ok (.ofInt tULong (Int.ofNat (k + 1))) := by
                 rw [evalTermBinOp_add_ulong _ _ hkL h1L, hwrap]
-              have hwfI := rb_effWrite_local_ulong aidI amI htag
-              ihave HwptIk : WritablePointsTo amI (.declared tSize) (C11.initialDeclaredPtr aidI tSize)
-                  tSize 1 (.specified (.int tULong (Int.ofNat k))) $$ [HptIk]
-              · unfold WritablePointsTo; isplitr; · ipureintro; exact hroI
-                · iexact HptIk
-              iapply wp_store_compat_read_self a3 amI (.declared tSize) (C11.initialDeclaredPtr aidI tSize)
+              have hlocI : ∀ a' o', C11.IrisLogic.validTypedAccess G.prog.tagEnv (slI.meta G.prog.tagEnv)
+                  (.declared tSize) (C11.initialDeclaredPtr slI.aid tSize) tSize a' o' → a' = slI.aid ∧ o' = 0 := by
+                intro a' o' hv
+                refine ⟨hv.1.symm, ?_⟩
+                rcases hv with ⟨_, di, hdom, _, _, hoff, _, _, _⟩
+                rw [htag] at hdom
+                have hdi : di = ⟨0, tSize, 8, 1⟩ := by
+                  have : C11.resolveDomain rbTagEnv (.single tSize []) = some ⟨0, tSize, 8, 1⟩ := by decide
+                  rw [this] at hdom; exact (Option.some.inj hdom).symm
+                subst hdi; simp at hoff; exact hoff
+              have hopenI := (var_open_writable (GF := GF) (sl := slI) (v := .specified (.int tULong (Int.ofNat k))) hroIF).mp
+              simp only [Slot.place, htI] at hopenI
+              icases hopenI $$ HvarIk with ⟨HlI, HwI⟩
+              icases writable_to_wpt $$ HwI with HwptIk
+              have hroIm : (slI.meta G.prog.tagEnv).readOnly = false := hroIF
+              have hloadIPt : ⊢ ROEval (GF := GF) ⊤ a3 (.load tSize (.localAddr 2))
+                  (.ofInt tULong (Int.ofNat k))
+                  (PointsTo (slI.meta G.prog.tagEnv) (.declared tSize)
+                    (C11.initialDeclaredPtr slI.aid tSize) tSize (Qp.half 1) (.specified (.int tULong (Int.ofNat k)))) := by
+                have h := roEval_load_local_pt_int (GF := GF) (E := ⊤) a3 slI tULong (Qp.half 1) (Int.ofNat k)
+                  ringBufProg_fn_rb_init htI hfn3 (by rw [hdI]; rfl) (by rw [hdI]; rfl)
+                simpa only [Slot.place, hdI, htI] using h
+              iapply wp_store_compat_read_self a3 (slI.meta G.prog.tagEnv) (.declared tSize)
+                (C11.initialDeclaredPtr slI.aid tSize)
                 tSize (.specified (.int tULong (Int.ofNat k))) (.specified (.int tULong (Int.ofNat (k + 1))))
                 (encodeInt tULong (Int.ofNat (k + 1))) _ _ (Frame.stmt a3 (.next 1) :: ks) iprop(emp) iprop(emp)
-                aidI 0 (encodeInt tULong (Int.ofNat k)) hroI
-                (by
-                  intro a' o' hv
-                  refine ⟨hv.1.symm, ?_⟩
-                  rcases hv with ⟨_, di, hdom, _, _, hoff, _, _, _⟩
-                  rw [htag] at hdom
-                  have hdi : di = ⟨0, tSize, 8, 1⟩ := by
-                    have : C11.resolveDomain rbTagEnv (.single tSize []) = some ⟨0, tSize, 8, 1⟩ := by decide
-                    rw [this] at hdom; exact (Option.some.inj hdom).symm
-                  subst hdi; simp at hoff; exact hoff)
-                (fun bs' hr => rep_int_bytes hr)
-                (rb_notConst_local_ulong aidI amI horigI htag)
+                slI.aid 0 (encodeInt tULong (Int.ofNat k)) hroIm hlocI (fun bs' hr => rep_int_bytes hr)
+                (rb_notConst_local_ulong slI.aid (slI.meta G.prog.tagEnv) (by simp [Slot.meta, htI]) htag)
                 (encodeObj_ulong_ok G.prog.tagEnv _ hk1L) (by rw [encodeInt_length]; exact hszL.symm)
-                (represents_ulong_ok G.prog.tagEnv _ hk1L) hwfI
+                (represents_ulong_ok G.prog.tagEnv _ hk1L) (rb_effWrite_local_ulong slI.aid (slI.meta G.prog.tagEnv) htag)
                 $$ [] [] HwptIk
               · itrivial
               · itrivial
               · iintro _ Ha
-                iapply wpΔ_localAddr_ro a3 2 ringBufProg_fn_rb_init aidI tSize hfn3 hslotI3 htyI
+                iapply wpΔ_localAddr_ro a3 2 ringBufProg_fn_rb_init slI.aid tSize hfn3 rfl rfl
                 isplitr; · ipureintro; rfl
                 · isplitr; · itrivial
                   · iexact Ha
@@ -1967,7 +1594,7 @@ theorem rb_init_spec (hprog : G.prog = ringBufProg)
                 iapply wpΔ_binOp_ro a3 .add tULong _ _ (.ofInt tULong (Int.ofNat k)) (.ofInt tULong 1)
                   (.ofInt tULong (Int.ofNat (k + 1))) _ iprop(emp) hevalInc $$ Ha []
                 · itrivial
-                · iapply wpΔ_load_local_ulong_ro_sep a3 ringBufProg_fn_rb_init 2 aidI amI (Int.ofNat k) (Qp.half 1) hfn3 hslotI3 htyI
+                · iapply hloadIPt
                 · iintro _; iapply wpΔ_val_ro; isplitr; (ipureintro; rfl); itrivial
                 · iintro Ha' _; isplitr; · ipureintro; rfl
                   · isplitr; · itrivial
@@ -1978,17 +1605,15 @@ theorem rb_init_spec (hprog : G.prog = ringBufProg)
                 iintro !>
                 -- Jump back to bb1 (loop invariant at k + 1)
                 iapply wp_transfer_block a3 1 ks ringBufProg_fn_rb_init ringBufProg_fn_rb_init.blocks[1] hfn3 rfl rfl
-                iapply rb_unpack_int aidI amI (.declared tSize) (C11.initialDeclaredPtr aidI tSize) tULong 0
-                  (Int.ofNat (k + 1)) (by
-                    intro a' o' hv
-                    refine ⟨hv.1.symm, ?_⟩
-                    rcases hv with ⟨_, di, hdom, _, _, hoff, _, _, _⟩
-                    rw [htag] at hdom
-                    have hdi : di = ⟨0, tSize, 8, 1⟩ := by
-                      have : C11.resolveDomain rbTagEnv (.single tSize []) = some ⟨0, tSize, 8, 1⟩ := by decide
-                      rw [this] at hdom; exact (Option.some.inj hdom).symm
-                    subst hdi; simp at hoff; exact hoff) $$ HwptInew
-                iintro HsInew
+                ihave HvarInew : Var slI (.specified (.int tULong (Int.ofNat (k + 1)))) $$ [HlI HwptInew]
+                · iapply (var_open_writable (sl := slI) hroIF).mpr
+                  unfold Writable; dsimp only [Slot.place]
+                  rw [htI]
+                  isplitl [HlI]; · iexact HlI
+                  isplitr
+                  · ipureintro; exact ⟨rb_notConst_local_ulong slI.aid (slI.meta G.prog.tagEnv) (by simp [Slot.meta, htI]) htag,
+                      rb_effWrite_local_ulong slI.aid (slI.meta G.prog.tagEnv) htag⟩
+                  · iexact HwptInew
                 iapply rb_unpack_int aid am Eeff (rbDataElemPtr aid tRB [] k) tUInt (k * 4) 0
                   (rb_loc_unique_data aid am Eeff k htag) $$ HwptK0
                 iintro HsK0
@@ -1996,13 +1621,13 @@ theorem rb_init_spec (hprog : G.prog = ringBufProg)
                 · iapply RBDataSlicesFrom_append_one aid am Eeff 0 1 (fun _ => 0) 0 k $$ Hdone
                   rw [show 0 + (0 + k) * 4 = k * 4 by omega]
                   iexact HsK0
-                iapply IH $$ %1 %a3
+                iapply IH
                 iintro !>
                 iexists (k + 1)
                 isplitr
-                · ipureintro; exact ⟨rfl, rfl, by omega⟩
-                · unfold RBDataInitLoop
-                  iframe Hdone' Hrem' HsH HsC HsInew HsaI HptP HsaP Hcont
+                · ipureintro; omega
+                · unfold RBDataInitLoop ArrayInitLoop
+                  iframe Hdone' Hrem' HsH HsC HvarInew HvarP Hcont
           · have hge : k = 8 := by omega
             subst hge
             have hcond : (if Int.ofNat 8 < 8 then (1 : Int) else 0) = 0 := by decide
@@ -2011,30 +1636,22 @@ theorem rb_init_spec (hprog : G.prog = ringBufProg)
               simp [C11.valAsTruthy, Val.ofInt])
             iintro !>
             -- Exit scope 3 (kill `i`), exit scope 1 -> bb0 -> return unit
-            ihave HfbI : FullBlock aidI amI (.declared tSize) $$ [HptIk]
-            · iapply rb_int_pt_to_fullBlock aidI amI tULong 8 8 hszI hszL $$ HptIk
-            iapply wp_transfer_pop_slot a3 3 2 aidI [] [⟨1, []⟩] (.block 0) ks ringBufProg_fn_rb_init [] tSize amI (.declared tSize)
-              (by omega) hfn3 rfl rfl (by simp [a3, C11.Activation.scopePath, C11.commonPrefixLen])
-              $$ HsaI HfbI
+            iapply wp_transfer_pop_var a3 3 slI [] [⟨1, []⟩] (.block 0) ks ringBufProg_fn_rb_init []
+              (.specified (.int tULong 8)) hfn3 (by simp [a3, hdI]) rfl
+              (by simp [a3, C11.Activation.scopePath, C11.commonPrefixLen]) $$ HvarIk
             iintro !>
-            iapply wp_transfer_pop_empty ⟨some 0, [⟨3, []⟩, ⟨1, []⟩], [(1, aidP)]⟩ 3 [⟨1, []⟩] (.block 0) ks
+            iapply wp_transfer_pop_empty ⟨some 0, [⟨3, []⟩, ⟨1, []⟩], [(1, slP.aid)]⟩ 3 [⟨1, []⟩] (.block 0) ks
               ringBufProg_fn_rb_init [] hfn1 rfl rfl (by simp [C11.Activation.scopePath, C11.commonPrefixLen])
             iintro !>
             iapply wp_transfer_pop_empty a1 1 [] (.block 0) ks
               ringBufProg_fn_rb_init [] hfn0 rfl rfl (by simp [a1, C11.Activation.scopePath, C11.commonPrefixLen])
             iintro !>
-            iapply wp_transfer_block a0 0 ks ringBufProg_fn_rb_init ringBufProg_fn_rb_init.blocks[0] hfn0 rfl rfl
+            c11_cfg
+            iapply wp_transfer_ret_var a0 slP [] .unit ks ringBufProg_fn_rb_init
+              (.specified (.ptr (.obj aid (.single tRB []) 0))) hfn0 rfl (by simp [a0, hdP]) $$ HvarP
             iintro !>
-            iapply wp_stmt_ret_none a0 0 ks ringBufProg_fn_rb_init ringBufProg_fn_rb_init.blocks[0] hfn0 rfl rfl
-            iintro !>
-            ihave HfbP : FullBlock aidP amP (.declared pRB) $$ [HptP]
-            · iapply rb_ptr_pt_to_fullBlock aidP amP tRB (PtrVal.obj aid (.single tRB []) 0) hszP' hszP $$ HptP
-            iapply wp_transfer_ret_param a0 1 aidP [] .unit ks ringBufProg_fn_rb_init pRB amP (.declared pRB)
-              (by omega) hfn0 rfl rfl $$ HsaP HfbP
-            iintro !>
-            iapply wp_transfer_ret_done _ _ ks rfl rfl
-            iintro !>
-            have hfin : (match ks with | [] => ExecExpr.val .unit | k :: ks => ExecExpr.resume k .unit ks) = finish .unit ks := rfl
+            c11_cfg
+            dsimp only [Qpost, finish]
             iapply Hcont
             unfold WritableRingBuf RingBufRep
             iexists aid, am, Eeff, tRB, [], 0, (fun _ => 0), 0
@@ -2044,8 +1661,8 @@ theorem rb_init_spec (hprog : G.prog = ringBufProg)
               intro k hk; cases hk
             · icases RBDataInitLoop_done aid am Eeff tRB [] 0 $$ Hloop with Hdata0
               iframe Hdata0 HsH HsC
-      · iexists 0; isplitr; · ipureintro; exact ⟨rfl, rfl, by omega⟩
-        · dsimp only [Qpost]; iframe Hinit0 HsHead HsCount HsI0 HsaI HptP HsaP
+      · iexists 0; isplitr; · ipureintro; omega
+        · dsimp only [Qpost]; iframe Hinit0 HsHead HsCount HvarI0 HvarP
           iintro Hrb; dsimp only [finish]; iapply Hcont $$ Hrb
 
 -- -------------------------------------------------------------------------
@@ -2056,34 +1673,6 @@ private theorem rb_tmod_8 (n : Nat) : Int.tmod (Int.ofNat n) 8 = Int.ofNat (n % 
   change (n : Int).tmod (8 : Nat) = ((n % 8 : Nat) : Int)
   rw [Int.tmod_eq_emod_of_nonneg (Int.natCast_nonneg n)]
   exact (Int.natCast_emod n 8).symm
-
-private theorem rb_rep_ptr_bytes {pt : CType} {tgt : PtrVal} {bs : List MemByte}
-    (hne : tgt ≠ .null)
-    (hr : C11.Represents G.prog.tagEnv (.ptr qNone pt) bs (.specified (.ptr tgt))) :
-    bs = C11.encodePtr tgt := by
-  unfold C11.Represents at hr
-  rw [show C11.typeDepth G.prog.tagEnv (.ptr qNone pt) = 1 by simp [C11.typeDepth, C11.typeDepthAux]] at hr
-  rcases hr.2 with rfl | ⟨hnull, _⟩
-  · rfl
-  · exact absurd hnull hne
-
-private theorem rb_ptr_slice_to_pt (aidP : AllocId) (amP : AllocMeta) (pt : CType)
-    (tgt : PtrVal) (q : Qp) (htag : G.prog.tagEnv = rbTagEnv)
-    (hszP' : amP.size = sizeof G.prog.tagEnv (.ptr qNone pt))
-    (hszP : sizeof G.prog.tagEnv (.ptr qNone pt) = 8) :
-    Slice (GF := GF) aidP 0 q amP (.declared (.ptr qNone pt)) (C11.encodePtr tgt) ⊢
-      PointsTo amP (.declared (.ptr qNone pt)) (C11.initialDeclaredPtr aidP (.ptr qNone pt))
-        (.ptr qNone pt) q (.specified (.ptr tgt)) := by
-  have hvta := rb_vta_local_ptr aidP amP pt htag hszP'
-  have hlen : (C11.encodePtr tgt).length = sizeof G.prog.tagEnv (.ptr qNone pt) := by
-    rw [C11.encodePtr_length, hszP]
-  have hrep := Examples.Basic.represents_ptr_ok G.prog.tagEnv pt tgt hszP
-  unfold PointsTo
-  iintro Hs
-  iexists aidP, 0, C11.encodePtr tgt
-  isplitr [Hs]
-  · ipureintro; exact ⟨hvta, hlen, hrep⟩
-  · iexact Hs
 
 private theorem rb_slice_split_half (aid : AllocId) (off : Nat) (am : AllocMeta)
     (Eeff : EffTypeState) (bs : List MemByte) (q : Qp) :
@@ -2099,89 +1688,37 @@ private theorem rb_slice_merge_half (aid : AllocId) (off : Nat) (am : AllocMeta)
   have h := (Slice_split_merge (GF := GF) aid off am Eeff bs (Qp.half q) (Qp.half q)).mpr
   rw [Qp.half_add_half q] at h; exact h
 
-private theorem rb_local_ptr_merge_half (aidP : AllocId) (amP : AllocMeta) (pt : CType)
-    (tgt : PtrVal) (hne : tgt ≠ .null) (htag : G.prog.tagEnv = rbTagEnv)
-    (hszP' : amP.size = sizeof G.prog.tagEnv (.ptr qNone pt))
-    (hszP : sizeof G.prog.tagEnv (.ptr qNone pt) = 8)
-    (hdomP : C11.resolveDomain rbTagEnv (.single (.ptr qNone pt) []) = some ⟨0, .ptr qNone pt, 8, 1⟩) :
-    PointsTo (GF := GF) amP (.declared (.ptr qNone pt)) (C11.initialDeclaredPtr aidP (.ptr qNone pt))
-        (.ptr qNone pt) (Qp.half 1) (.specified (.ptr tgt)) ∗
-      PointsTo amP (.declared (.ptr qNone pt)) (C11.initialDeclaredPtr aidP (.ptr qNone pt))
-        (.ptr qNone pt) (Qp.half 1) (.specified (.ptr tgt)) ⊢
-      PointsTo amP (.declared (.ptr qNone pt)) (C11.initialDeclaredPtr aidP (.ptr qNone pt))
-        (.ptr qNone pt) 1 (.specified (.ptr tgt)) := by
-  have hloc : ∀ a' o', C11.IrisLogic.validTypedAccess G.prog.tagEnv amP (.declared (.ptr qNone pt))
-      (C11.initialDeclaredPtr aidP (.ptr qNone pt)) (.ptr qNone pt) a' o' → a' = aidP ∧ o' = 0 := by
-    intro a' o' hv; refine ⟨hv.1.symm, ?_⟩
-    rcases hv with ⟨_, di, hdom, _, _, hoff, _, _, _⟩
-    rw [htag, hdomP] at hdom
-    have hdi := (Option.some.inj hdom).symm
-    subst hdi; simp at hoff; exact hoff
-  iintro ⟨Hp1, Hp2⟩
-  icases rb_pt_unpack amP (.declared (.ptr qNone pt)) (C11.initialDeclaredPtr aidP (.ptr qNone pt))
-      (.ptr qNone pt) (Qp.half 1) (.specified (.ptr tgt)) $$ Hp1 with ⟨%a1, %o1, %bs1, %⟨hv1, _, hr1⟩, Hs1⟩
-  obtain ⟨ha1, ho1⟩ := hloc a1 o1 hv1; subst a1 o1
-  icases rb_pt_unpack amP (.declared (.ptr qNone pt)) (C11.initialDeclaredPtr aidP (.ptr qNone pt))
-      (.ptr qNone pt) (Qp.half 1) (.specified (.ptr tgt)) $$ Hp2 with ⟨%a2, %o2, %bs2, %⟨hv2, _, hr2⟩, Hs2⟩
-  obtain ⟨ha2, ho2⟩ := hloc a2 o2 hv2; subst a2 o2
-  have hb1 := rb_rep_ptr_bytes hne hr1; have hb2 := rb_rep_ptr_bytes hne hr2
-  subst bs1 bs2
-  iapply rb_ptr_slice_to_pt aidP amP pt tgt 1 htag hszP' hszP
-  iapply rb_slice_merge_half; iframe Hs1 Hs2
-
-private theorem rb_local_ulong_pt_to_slice (aidI : AllocId) (amI : AllocMeta) (q : Qp) (n : Int)
-    (htag : G.prog.tagEnv = rbTagEnv) {Q : IProp GF} :
-    ⊢ PointsTo (GF := GF) amI (.declared tSize) (C11.initialDeclaredPtr aidI tSize) tSize q (.specified (.int tULong n)) -∗
-      (Slice aidI 0 q amI (.declared tSize) (encodeInt tULong n) -∗ Q) -∗ Q := by
-  apply rb_unpack_int_ro aidI amI (.declared tSize) (C11.initialDeclaredPtr aidI tSize) tULong q 0 n
-  intro a' o' hv
-  refine ⟨hv.1.symm, ?_⟩
-  rcases hv with ⟨_, di, hdom, _, _, hoff, _, _, _⟩
-  rw [htag] at hdom
-  have hdi : di = ⟨0, tSize, 8, 1⟩ := by
-    have : C11.resolveDomain rbTagEnv (.single tSize []) = some ⟨0, tSize, 8, 1⟩ := by decide
-    rw [this] at hdom; exact (Option.some.inj hdom).symm
-  subst hdi; simp at hoff; exact hoff
-
-private theorem wpΔ_load_rb_head_ro_sep (a : Activation) (fdef : FunDef) (didP : DeclId)
-    (aidP : AllocId) (amP : AllocMeta) (qP : Qp)
+private theorem wpΔ_load_rb_head_ro_sep (a : Activation) (didP : DeclId) (RP : IProp GF)
     (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState) (qH : Qp) (headVal : Int)
     (offW : Nat) (qW : Qp) (bsW : List MemByte)
     {E : CoPset} {Φ : Val → IProp GF}
     (htag : G.prog.tagEnv = rbTagEnv)
-    (hfn : a.fn.bind (C11.lookupFunById G.prog) = some fdef)
-    (hslotP : C11.lookupSlot a didP = some aidP)
-    (htyP : C11.lookupDeclType fdef didP = some pRB)
     (hov : RBOriginValid true am Eeff tRB [] 0)
     (hhr : inRange tULong headVal = true)
-    (hneW : bsW.length > 0) :
-    PointsTo (GF := GF) amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB qP
-      (.specified (.ptr (.obj aid (.single tRB []) 0))) -∗
+    (hneW : bsW.length > 0)
+    (hloadP : ⊢ C11.IrisLogic.ROEval (GF := GF) E a (.load pRB (.localAddr didP))
+      (.ofPtr (.obj aid (.single tRB []) 0)) RP) :
+    RP -∗
     Slice aid offW qW am Eeff bsW -∗
     Slice aid 32 qH am Eeff (encodeInt tULong headVal) -∗
-    (PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB qP
-        (.specified (.ptr (.obj aid (.single tRB []) 0))) -∗
-      Slice aid offW qW am Eeff bsW -∗
-      Slice aid 32 qH am Eeff (encodeInt tULong headVal) -∗
+    (RP -∗ Slice aid offW qW am Eeff bsW -∗ Slice aid 32 qH am Eeff (encodeInt tULong headVal) -∗
       Φ (.ofInt tULong headVal)) -∗
     C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly E
       (.expr a (.load tSize (.memberShift (.load pRB (.localAddr didP)) "ring_buffer" "head")) []) Φ := by
   have hsh := rb_shifts_ok aid am htag
   have hvtaH := rb_vta_head true aid am Eeff tRB [] 0 htag hov
-  iintro HptP HsW HsH HΦ
+  iintro HP HsW HsH HΦ
   ihave HptH : PointsTo am Eeff (rbHeadPtr aid tRB []) tSize qH (.specified (.int tULong headVal)) $$ [HsH]
   · iapply slice_ulong_to_wpt aid am Eeff 32 (rbHeadPtr aid tRB []) qH headVal hvtaH hhr
     iexact HsH
-  ihave HR : iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB qP
-        (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-      Slice aid offW qW am Eeff bsW) $$ [HptP HsW]
-  · iframe HptP HsW
+  ihave HR : iprop(RP ∗ Slice aid offW qW am Eeff bsW) $$ [HP HsW]
+  · iframe HP HsW
   iapply wpΔ_load_int_ro_sep a am Eeff (rbHeadPtr aid tRB []) tULong headVal qH
     (.memberShift (.load pRB (.localAddr didP)) "ring_buffer" "head") _
     $$ HR HptH
   · iintro ⟨Hp, Hw⟩
-    iapply wpΔ_rb_field_addr a fdef didP aidP amP qP aid am Eeff offW qW bsW
-      "head" (rbHeadPtr aid tRB []) hfn hslotP htyP hneW hsh.1 $$ Hp Hw
+    iapply wpΔ_rb_field_addr a didP RP aid am Eeff offW qW bsW
+      "head" (rbHeadPtr aid tRB []) hneW hsh.1 hloadP $$ Hp Hw
     iintro Hp' Hw'; isplitr; · ipureintro; rfl
     · iframe Hp' Hw'
   · iintro ⟨Hp', Hw'⟩ HptH'
@@ -2190,45 +1727,37 @@ private theorem wpΔ_load_rb_head_ro_sep (a : Activation) (fdef : FunDef) (didP 
     iintro HsH'
     iapply HΦ $$ Hp' Hw' HsH'
 
-private theorem wpΔ_load_rb_count_ro_sep (a : Activation) (fdef : FunDef) (didP : DeclId)
-    (aidP : AllocId) (amP : AllocMeta) (qP : Qp)
+private theorem wpΔ_load_rb_count_ro_sep (a : Activation) (didP : DeclId) (RP : IProp GF)
     (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState) (qC : Qp) (cntVal : Int)
     (offW : Nat) (qW : Qp) (bsW : List MemByte)
     {E : CoPset} {Φ : Val → IProp GF}
     (htag : G.prog.tagEnv = rbTagEnv)
-    (hfn : a.fn.bind (C11.lookupFunById G.prog) = some fdef)
-    (hslotP : C11.lookupSlot a didP = some aidP)
-    (htyP : C11.lookupDeclType fdef didP = some pRB)
     (hov : RBOriginValid true am Eeff tRB [] 0)
     (hcr : inRange tULong cntVal = true)
-    (hneW : bsW.length > 0) :
-    PointsTo (GF := GF) amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB qP
-      (.specified (.ptr (.obj aid (.single tRB []) 0))) -∗
+    (hneW : bsW.length > 0)
+    (hloadP : ⊢ C11.IrisLogic.ROEval (GF := GF) E a (.load pRB (.localAddr didP))
+      (.ofPtr (.obj aid (.single tRB []) 0)) RP) :
+    RP -∗
     Slice aid offW qW am Eeff bsW -∗
     Slice aid 40 qC am Eeff (encodeInt tULong cntVal) -∗
-    (PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB qP
-        (.specified (.ptr (.obj aid (.single tRB []) 0))) -∗
-      Slice aid offW qW am Eeff bsW -∗
-      Slice aid 40 qC am Eeff (encodeInt tULong cntVal) -∗
+    (RP -∗ Slice aid offW qW am Eeff bsW -∗ Slice aid 40 qC am Eeff (encodeInt tULong cntVal) -∗
       Φ (.ofInt tULong cntVal)) -∗
     C11.IrisLogic.WPΔ (GF := GF) C11.Bound.readOnly E
       (.expr a (.load tSize (.memberShift (.load pRB (.localAddr didP)) "ring_buffer" "count")) []) Φ := by
   have hsh := rb_shifts_ok aid am htag
   have hvtaC := rb_vta_count true aid am Eeff tRB [] 0 htag hov
-  iintro HptP HsW HsC HΦ
+  iintro HP HsW HsC HΦ
   ihave HptC : PointsTo am Eeff (rbCountPtr aid tRB []) tSize qC (.specified (.int tULong cntVal)) $$ [HsC]
   · iapply slice_ulong_to_wpt aid am Eeff 40 (rbCountPtr aid tRB []) qC cntVal hvtaC hcr
     iexact HsC
-  ihave HR : iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB qP
-        (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
-      Slice aid offW qW am Eeff bsW) $$ [HptP HsW]
-  · iframe HptP HsW
+  ihave HR : iprop(RP ∗ Slice aid offW qW am Eeff bsW) $$ [HP HsW]
+  · iframe HP HsW
   iapply wpΔ_load_int_ro_sep a am Eeff (rbCountPtr aid tRB []) tULong cntVal qC
     (.memberShift (.load pRB (.localAddr didP)) "ring_buffer" "count") _
     $$ HR HptC
   · iintro ⟨Hp, Hw⟩
-    iapply wpΔ_rb_field_addr a fdef didP aidP amP qP aid am Eeff offW qW bsW
-      "count" (rbCountPtr aid tRB []) hfn hslotP htyP hneW hsh.2.1 $$ Hp Hw
+    iapply wpΔ_rb_field_addr a didP RP aid am Eeff offW qW bsW
+      "count" (rbCountPtr aid tRB []) hneW hsh.2.1 hloadP $$ Hp Hw
     iintro Hp' Hw'; isplitr; · ipureintro; rfl
     · iframe Hp' Hw'
   · iintro ⟨Hp', Hw'⟩ HptC'
@@ -2311,8 +1840,10 @@ theorem rb_push_spec (hprog : G.prog = ringBufProg)
   have h1L : inRange tULong 1 = true := by decide
   have h8L : inRange tULong 8 = true := by decide
   have hencP : C11.encodeObj G.prog.tagEnv pRB (.specified (.ptr p)) = some (C11.encodePtr p) :=
-    Examples.Basic.encodeObj_ptr_ok G.prog.tagEnv tRB p
+    Examples.Common.encodeObj_ptr_ok G.prog.tagEnv tRB p
   have hlenP : (C11.encodePtr p).length = 8 := C11.encodePtr_length p
+  have hrepP : C11.Represents G.prog.tagEnv pRB (C11.encodePtr p) (.specified (.ptr p)) :=
+    Examples.Common.represents_ptr_ok G.prog.tagEnv tRB p hszP
   have hencV : C11.encodeObj G.prog.tagEnv tUInt32 (.specified (.int tUInt val)) = some (encodeInt tUInt val) :=
     encodeObj_uint_ok G.prog.tagEnv val hval
   have hlenV : (encodeInt tUInt val).length = 4 := encodeInt_length tUInt val
@@ -2329,85 +1860,75 @@ theorem rb_push_spec (hprog : G.prog = ringBufProg)
   have hnc := rb_notConst_field true am Eeff tRB [] 0 hov htag
   have hhr : inRange tULong (Int.ofNat head) = true := inRange_ulong_of_lt head (by omega)
   have hcr : inRange tULong (Int.ofNat elems.length) = true := inRange_ulong_of_lt elems.length (by omega)
-  -- Bind params `rb` (3) and `value` (4)
-  iapply wp_bindParams_cons 1 3 pRB (.ofPtr (PtrVal.obj aid (.single tRB []) 0))
+  -- Bind params `rb` (3) and `value` (4) as bundled `Var`s
+  iapply wp_bindParams_cons_var 1 3 pRB (.ofPtr (PtrVal.obj aid (.single tRB []) 0))
     (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) [(4, tUInt32, .ofInt tUInt val)] []
     ringBufProg_fn_rb_push.entry ks ringBufProg_fn_rb_push.constParams
-    (C11.encodePtr (PtrVal.obj aid (.single tRB []) 0)) rfl (by omega) hencP (by omega)
-  iintro !> %aidP %amP %⟨hdurP, horigP, hszP', hroP⟩ #HiP HlP HsP
-  iapply wp_bindParams_cons 1 4 tUInt32 (.ofInt tUInt val) (.specified (.int tUInt val)) [] [(3, aidP)]
+    (C11.encodePtr (PtrVal.obj aid (.single tRB []) 0)) rfl (by omega) hencP (by omega) hrepP
+  iintro !> %slP %⟨hdP, htP, _hroP⟩ HvarP
+  iapply wp_bindParams_cons_var 1 4 tUInt32 (.ofInt tUInt val) (.specified (.int tUInt val)) [] [(3, slP.aid)]
     ringBufProg_fn_rb_push.entry ks ringBufProg_fn_rb_push.constParams
-    (encodeInt tUInt val) rfl (by omega) hencV (by omega)
-  iintro !> %aidV %amV %⟨hdurV, horigV, hszV', hroV⟩ #HiV HlV HsV
-  iapply wp_bindParams_nil_any 1 [(4, aidV), (3, aidP)] ringBufProg_fn_rb_push.entry ks
+    (encodeInt tUInt val) rfl (by omega) hencV (by omega) hrepV
+  iintro !> %slV %⟨hdV, htV, _hroV⟩ HvarV
+  iapply wp_bindParams_nil_any 1 [(4, slV.aid), (3, slP.aid)] ringBufProg_fn_rb_push.entry ks
     ringBufProg_fn_rb_push.constParams
   iintro !>
-  let a0 : Activation := ⟨some 1, [], [(4, aidV), (3, aidP)]⟩
+  let a0 : Activation := ⟨some 1, [], [(4, slV.aid), (3, slP.aid)]⟩
   have hfn0 : a0.fn.bind (C11.lookupFunById G.prog) = some ringBufProg_fn_rb_push := by rw [hprog]; rfl
   have hentry : ringBufProg_fn_rb_push.entry = 6 := rfl
   rw [hentry]
   iapply wp_transfer_enter a0 6 3 ringBufProg_fn_rb_push ringBufProg_fn_rb_push.blocks[6]
     { id := 3, decls := [(5, tSize)] } ks hfn0 rfl rfl rfl rfl
   iintro !>
-  iapply wp_enterScope_cons a0 3 5 tSize [] [] (.block 6) ks (by omega)
-  iintro !> %aidT %amT %⟨hdurT, horigT, hszT, halT, hroT⟩ HsaT HsT
+  iapply wp_enterScope_cons_raw a0 3 5 tSize [] [] (.block 6) ks (by omega)
+  iintro !> %slT %⟨hdT, htT, _hroT⟩ HrawT
   iapply wp_enterScope_nil
   iintro !>
-  let a1 : Activation := ⟨some 1, [⟨3, [(5, aidT)]⟩], [(4, aidV), (3, aidP)]⟩
-  let a2 : Activation := ⟨some 1, [⟨4, []⟩, ⟨3, [(5, aidT)]⟩], [(4, aidV), (3, aidP)]⟩
+  let a1 : Activation := ⟨some 1, [⟨3, [(5, slT.aid)]⟩], [(4, slV.aid), (3, slP.aid)]⟩
+  let a2 : Activation := ⟨some 1, [⟨4, []⟩, ⟨3, [(5, slT.aid)]⟩], [(4, slV.aid), (3, slP.aid)]⟩
   have hfn1 : a1.fn.bind (C11.lookupFunById G.prog) = some ringBufProg_fn_rb_push := by rw [hprog]; rfl
-  have hfn2 : a2.fn.bind (C11.lookupFunById G.prog) = some ringBufProg_fn_rb_push := by rw [hprog]; rfl
-  have hslotP1 : C11.lookupSlot a1 3 = some aidP := rfl
-  have hslotV1 : C11.lookupSlot a1 4 = some aidV := rfl
-  have hslotT1 : C11.lookupSlot a1 5 = some aidT := rfl
-  have htyP : C11.lookupDeclType ringBufProg_fn_rb_push 3 = some pRB := rfl
-  have htyV : C11.lookupDeclType ringBufProg_fn_rb_push 4 = some tUInt32 := rfl
-  have htyT : C11.lookupDeclType ringBufProg_fn_rb_push 5 = some tSize := rfl
-  have hvtaT := rb_vta_local_int aidT amT tULong 8 hszL halignL htag hszT (by omega)
-  have halignU : max 1 (alignof G.prog.tagEnv tUInt32) = 4 := by rw [htag]; decide
-  have hvtaV := rb_vta_local_int aidV amV tUInt 4 hszU halignU htag hszV' (by omega)
-  ihave HptP : PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB 1
-      (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) $$ [HsP]
-  · iapply rb_ptr_slice_to_pt aidP amP tRB _ 1 htag hszP' hszP $$ HsP
-  ihave HptV : PointsTo amV (.declared tUInt32) (C11.initialDeclaredPtr aidV tUInt32) tUInt32 1
-      (.specified (.int tUInt val)) $$ [HsV]
-  · iapply slice_uint_to_wpt aidV amV (.declared tUInt32) 0 (C11.initialDeclaredPtr aidV tUInt32) 1 val hvtaV hval
-    iexact HsV
-  ihave HsaP : stackAlloc (GF := GF) (C11.initialDeclaredPtr aidP pRB) pRB $$ [HlP]
-  · unfold stackAlloc; iexists aidP, amP; isplitr; · ipureintro; exact ⟨rfl, hdurP, horigP, hroP⟩
-    · iframe HiP HlP
-  ihave HsaV : stackAlloc (GF := GF) (C11.initialDeclaredPtr aidV tUInt32) tUInt32 $$ [HlV]
-  · unfold stackAlloc; iexists aidV, amV; isplitr; · ipureintro; exact ⟨rfl, hdurV, horigV, hroV⟩
-    · iframe HiV HlV
+  have hloadP1 : ⊢ ROEval (GF := GF) ⊤ a1 (.load pRB (.localAddr 3))
+      (.ofPtr (.obj aid (.single tRB []) 0))
+      (Var slP (.specified (.ptr (.obj aid (.single tRB []) 0)))) := by
+    simpa only [hdP] using roEval_load_var_ptr a1 slP qNone tRB (.obj aid (.single tRB []) 0)
+      ringBufProg_fn_rb_push htP hfn1 (by rw [hdP]; rfl) (by rw [hdP]; rfl)
+  have hloadP1Pt : ⊢ ROEval (GF := GF) ⊤ a1 (.load pRB (.localAddr 3))
+      (.ofPtr (.obj aid (.single tRB []) 0))
+      (PointsTo (slP.place G.prog.tagEnv).am (.declared pRB)
+        (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
+        (.specified (.ptr (.obj aid (.single tRB []) 0)))) := by
+    have h := roEval_load_local_pt_ptr (GF := GF) (E := ⊤) a1 slP qNone tRB (Qp.half 1)
+      (.obj aid (.single tRB []) 0) ringBufProg_fn_rb_push htP hfn1 (by rw [hdP]; rfl) (by rw [hdP]; rfl)
+    simpa only [hdP, htP] using h
+  have hloadV1 : ⊢ ROEval (GF := GF) ⊤ a1 (.load tUInt32 (.localAddr 4))
+      (.ofInt tUInt val)
+      (Var slV (.specified (.int tUInt val))) := by
+    simpa only [hdV] using roEval_load_var_int a1 slV tUInt val
+      ringBufProg_fn_rb_push htV hfn1 (by rw [hdV]; rfl) (by rw [hdV]; rfl)
   -- Block 6: branch (rb->count == (ulong) 8) 5 4
-  iapply wp_transfer_block a1 6 ks ringBufProg_fn_rb_push ringBufProg_fn_rb_push.blocks[6] hfn1 rfl rfl
-  iintro !>
-  iapply wp_stmt_branch a1 6 5 4 _ ks ringBufProg_fn_rb_push ringBufProg_fn_rb_push.blocks[6] hfn1 rfl rfl
-  iintro !>
+  c11_cfg
   iapply wp_expr_ro a1 _ (Frame.stmt a1 (.branch 5 4) :: ks)
-  simp only [tULong_eq, tInt_eq, qNone_eq]
+  simp only [qNone_eq]
   iapply wpΔ_binOp_ro a1 .eq tULong _ _ (.ofInt tULong (Int.ofNat elems.length)) (.ofInt tULong 8)
     (.ofInt tInt (if Int.ofNat elems.length = 8 then 1 else 0))
-    iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB 1
-            (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) ∗
+    iprop(Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
           Slice aid 32 1 am Eeff (encodeInt tULong (Int.ofNat head)) ∗
           Slice aid 40 1 am Eeff (encodeInt tULong (Int.ofNat elems.length)))
     iprop(emp)
     (evalTermBinOp_eq_ulong (Int.ofNat elems.length) 8 hcr h8L)
-    $$ [HptP HsHead HsCount] []
-  · iframe HptP HsHead HsCount
+    $$ [HvarP HsHead HsCount] []
+  · iframe HvarP HsHead HsCount
   · itrivial
   · iintro ⟨Hp, Hh, Hc⟩
-    iapply wpΔ_load_rb_count_ro_sep a1 ringBufProg_fn_rb_push 3 aidP amP 1 aid am Eeff 1
+    iapply wpΔ_load_rb_count_ro_sep a1 3 _ aid am Eeff 1
       (Int.ofNat elems.length) 32 1 (encodeInt tULong (Int.ofNat head))
-      htag hfn1 hslotP1 htyP hov hcr (by rw [encodeInt_length]; decide) $$ Hp Hh Hc
+      htag hov hcr (by rw [encodeInt_length]; decide) hloadP1 $$ Hp Hh Hc
     iintro Hp' Hh' Hc'; isplitr; · ipureintro; rfl
     · iframe Hp' Hh' Hc'
   · iintro _
     rw [show Val.ofInt tULong 8 = .ofInt tULong (C11.convInt tULong 8) from rfl]
-    iapply wpΔ_convInt_val_ro a1 tULong tInt 8 iprop(emp) (by decide)
-    itrivial
-  · iintro ⟨HptP, HsHead, HsCount⟩ _
+    c11_pures; isplitr; (ipureintro; rfl); itrivial
+  · iintro ⟨HvarP, HsHead, HsCount⟩ _
     dsimp only [finish]
     by_cases hfull : elems.length = RB_CAPACITY
     · -- Full branch: return 0
@@ -2422,45 +1943,27 @@ theorem rb_push_spec (hprog : G.prog = ringBufProg)
       iintro !>
       iapply wp_enterScope_nil
       iintro !>
-      iapply wp_transfer_block a2 5 ks ringBufProg_fn_rb_push ringBufProg_fn_rb_push.blocks[5] hfn2 rfl rfl
-      iintro !>
-      iapply wp_stmt_ret_some a2 5 _ ks ringBufProg_fn_rb_push ringBufProg_fn_rb_push.blocks[5] hfn2 rfl rfl
-      iintro !>
-      simp only [tInt_eq]
+      c11_cfg
       iapply wp_term_val
       iintro !>
-      dsimp only [finish]
-      rw [show Val.loaded (.specified (.int tInt 0)) = Val.ofInt tInt 0 from rfl]
-      iapply wp_resume_stmt_ret
+      dsimp only [finish, a2]
+      c11_cfg
+      iapply wp_transfer_pop_raw a1 3 slT [] [] (.ret (.ofInt tInt 0)) ks
+        ringBufProg_fn_rb_push [] hfn1 (by simp [a1, hdT]) rfl
+        (by simp [a1, C11.Activation.scopePath, C11.commonPrefixLen]) $$ HrawT
       iintro !>
-      iapply wp_transfer_pop_empty a2 4 [⟨3, [(5, aidT)]⟩] (.ret (.ofInt tInt 0)) ks
-        ringBufProg_fn_rb_push [] hfn2 rfl rfl (by simp [a2, C11.Activation.scopePath, C11.commonPrefixLen])
-      iintro !>
-      ihave HfbT : FullBlock aidT amT (.declared tSize) $$ [HsT]
-      · unfold FullBlock; iexists (List.replicate (sizeof G.prog.tagEnv tSize) .unspec)
-        isplitr [HsT]; · ipureintro; simp [hszT]
-        · iexact HsT
-      iapply wp_transfer_pop_slot a1 3 5 aidT [] [] (.ret (.ofInt tInt 0)) ks
-        ringBufProg_fn_rb_push [] tSize amT (.declared tSize) (by omega) hfn1 rfl rfl
-        (by simp [a1, C11.Activation.scopePath, C11.commonPrefixLen]) $$ HsaT HfbT
-      iintro !>
-      iapply wp_transfer_pop_empty ⟨some 1, [⟨3, []⟩], [(4, aidV), (3, aidP)]⟩ 3 [] (.ret (.ofInt tInt 0)) ks
+      iapply wp_transfer_pop_empty ⟨some 1, [⟨3, []⟩], [(4, slV.aid), (3, slP.aid)]⟩ 3 [] (.ret (.ofInt tInt 0)) ks
         ringBufProg_fn_rb_push [] hfn0 rfl rfl (by simp [C11.Activation.scopePath, C11.commonPrefixLen])
       iintro !>
-      ihave HfbV : FullBlock aidV amV (.declared tUInt32) $$ [HptV]
-      · iapply rb_int_pt_to_fullBlock aidV amV tUInt 4 val hszV' hszU $$ HptV
-      iapply wp_transfer_ret_param a0 4 aidV [(3, aidP)] (.ofInt tInt 0) ks
-        ringBufProg_fn_rb_push tUInt32 amV (.declared tUInt32) (by omega) hfn0 rfl rfl $$ HsaV HfbV
+      iapply wp_transfer_ret_var a0 slV [(3, slP.aid)] (.ofInt tInt 0) ks
+        ringBufProg_fn_rb_push _ hfn0 rfl (by simp [a0, hdV]) $$ HvarV
       iintro !>
-      ihave HfbP : FullBlock aidP amP (.declared pRB) $$ [HptP]
-      · iapply rb_ptr_pt_to_fullBlock aidP amP tRB _ hszP' hszP $$ HptP
-      iapply wp_transfer_ret_param ⟨some 1, [], [(3, aidP)]⟩ 3 aidP [] (.ofInt tInt 0) ks
-        ringBufProg_fn_rb_push pRB amP (.declared pRB) (by omega) hfn0 rfl rfl $$ HsaP HfbP
+      iapply wp_transfer_ret_var ⟨some 1, [], [(3, slP.aid)]⟩ slP [] (.ofInt tInt 0) ks
+        ringBufProg_fn_rb_push _ hfn0 rfl (by simp [hdP]) $$ HvarP
       iintro !>
-      iapply wp_transfer_ret_done _ _ ks rfl rfl
-      iintro !>
-      rw [ite_eq_left hfull]
+      c11_cfg
       dsimp only [finish]
+      rw [ite_eq_left hfull]
       iapply Hcont
       iexists aid, am, Eeff, tRB, [], 0, arr, head
       isplitr [Hdata HsHead HsCount]
@@ -2490,23 +1993,21 @@ theorem rb_push_spec (hprog : G.prog = ringBufProg)
       have hrem_eval : C11.evalTermBinOp .rem tULong (.ofInt tULong (Int.ofNat (head + elems.length))) (.ofInt tULong 8) =
           .ok (.ofInt tULong (Int.ofNat tail)) := by
         rw [evalTermBinOp_rem_ulong _ _ hsum_range h8L (by decide), rb_tmod_8]
-      iapply wp_transfer_block a1 4 ks ringBufProg_fn_rb_push ringBufProg_fn_rb_push.blocks[4] hfn1 rfl rfl
-      iintro !>
-      iapply wp_stmt_init a1 4 3 5 _ ks ringBufProg_fn_rb_push ringBufProg_fn_rb_push.blocks[4] hfn1 rfl rfl
-      iintro !>
+      c11_cfg
       iapply wp_expr_ro a1 _ (Frame.stmt a1 (.initDecl 5 3) :: ks)
-      simp only [tULong_eq, tInt_eq, qNone_eq]
-      -- Split HptP, HsHead, HsCount into halves for `rb->head + rb->count`
-      icases rb_PointsTo_split_half amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB
-          (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) $$ HptP with ⟨HptP1, HptP2⟩
+      simp only [qNone_eq]
+      -- Split HvarP, HsHead, HsCount into halves for `rb->head + rb->count`
+      have hshP := var_share_half (GF := GF) slP (.specified (.ptr (.obj aid (.single tRB []) 0)))
+      simp only [htP] at hshP
+      icases hshP $$ HvarP with ⟨HptP1, HptP2, HcloseP⟩
       icases rb_slice_split_half aid 32 am Eeff (encodeInt tULong (Int.ofNat head)) 1 $$ HsHead with ⟨HsH1, HsH2⟩
       icases rb_slice_split_half aid 40 am Eeff (encodeInt tULong (Int.ofNat elems.length)) 1 $$ HsCount with ⟨HsC1, HsC2⟩
       iapply wpΔ_binOp_ro a1 .rem tULong _ _
         (.ofInt tULong (Int.ofNat (head + elems.length))) (.ofInt tULong 8) (.ofInt tULong (Int.ofNat tail))
-        iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB (Qp.half 1)
-                (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) ∗
-              PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB (Qp.half 1)
-                (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) ∗
+        iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
+                (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
+              PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
+                (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
               Slice aid 32 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat head)) ∗
               Slice aid 32 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat head)) ∗
               Slice aid 40 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat elems.length)) ∗
@@ -2518,27 +2019,27 @@ theorem rb_push_spec (hprog : G.prog = ringBufProg)
         iapply wpΔ_binOp_ro a1 .add tULong _ _
           (.ofInt tULong (Int.ofNat head)) (.ofInt tULong (Int.ofNat elems.length))
           (.ofInt tULong (Int.ofNat (head + elems.length)))
-          iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB (Qp.half 1)
-                  (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) ∗
+          iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
+                  (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
                 Slice aid 40 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat elems.length)) ∗
                 Slice aid 32 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat head)))
-          iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB (Qp.half 1)
-                  (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) ∗
+          iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
+                  (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
                 Slice aid 32 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat head)) ∗
                 Slice aid 40 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat elems.length)))
           hadd_eval $$ [Hp1 Hc1 Hh1] [Hp2 Hh2 Hc2]
         · iframe Hp1 Hc1 Hh1
         · iframe Hp2 Hh2 Hc2
         · iintro ⟨Hp1, Hc1, Hh1⟩
-          iapply wpΔ_load_rb_head_ro_sep a1 ringBufProg_fn_rb_push 3 aidP amP (Qp.half 1) aid am Eeff (Qp.half 1)
+          iapply wpΔ_load_rb_head_ro_sep a1 3 _ aid am Eeff (Qp.half 1)
             (Int.ofNat head) 40 (Qp.half 1) (encodeInt tULong (Int.ofNat elems.length))
-            htag hfn1 hslotP1 htyP hov hhr (by rw [encodeInt_length]; decide) $$ Hp1 Hc1 Hh1
+            htag hov hhr (by rw [encodeInt_length]; decide) hloadP1Pt $$ Hp1 Hc1 Hh1
           iintro Hp1' Hc1' Hh1'; isplitr; · ipureintro; rfl
           · iframe Hp1' Hc1' Hh1'
         · iintro ⟨Hp2, Hh2, Hc2⟩
-          iapply wpΔ_load_rb_count_ro_sep a1 ringBufProg_fn_rb_push 3 aidP amP (Qp.half 1) aid am Eeff (Qp.half 1)
+          iapply wpΔ_load_rb_count_ro_sep a1 3 _ aid am Eeff (Qp.half 1)
             (Int.ofNat elems.length) 32 (Qp.half 1) (encodeInt tULong (Int.ofNat head))
-            htag hfn1 hslotP1 htyP hov hcr (by rw [encodeInt_length]; decide) $$ Hp2 Hh2 Hc2
+            htag hov hcr (by rw [encodeInt_length]; decide) hloadP1Pt $$ Hp2 Hh2 Hc2
           iintro Hp2' Hh2' Hc2'; isplitr; · ipureintro; rfl
           · iframe Hp2' Hh2' Hc2'
         · iintro ⟨Hp1, Hc1, Hh1⟩ ⟨Hp2, Hh2, Hc2⟩
@@ -2546,32 +2047,33 @@ theorem rb_push_spec (hprog : G.prog = ringBufProg)
           · iframe Hp1 Hp2 Hh1 Hh2 Hc1 Hc2
       · iintro _
         rw [show Val.ofInt tULong 8 = .ofInt tULong (C11.convInt tULong 8) from rfl]
-        iapply wpΔ_convInt_val_ro a1 tULong tInt 8 iprop(emp) (by decide)
-        itrivial
+        c11_pures; isplitr; (ipureintro; rfl); itrivial
       · iintro ⟨Hp1, Hp2, Hh1, Hh2, Hc1, Hc2⟩ _
         dsimp only [finish]
         rw [show Val.ofInt tULong (Int.ofNat tail) = Val.loaded (.specified (.int tULong (Int.ofNat tail))) from rfl]
-        iapply wp_resume_initDecl a1 5 3 ringBufProg_fn_rb_push aidT amT tSize
-          (List.replicate (sizeof G.prog.tagEnv tSize) .unspec) (encodeInt tULong (Int.ofNat tail))
-          (.specified (.int tULong (Int.ofNat tail))) ks hfn1 hslotT1 htyT (by rw [hszT]) (by omega)
-          (by rw [halignL, halT]; omega) (by simp [hszT]) (encodeObj_ulong_ok G.prog.tagEnv _ htail_range)
-          (by rw [encodeInt_length]; exact hszT.symm ▸ hszL.symm) $$ HsT
-        iintro !> HsTval
-        -- Re-merge HptP, HsHead, HsCount
+        rw [← hdT]
+        iapply wp_resume_initDecl_var a1 slT 3 ringBufProg_fn_rb_push
+          (.specified (.int tULong (Int.ofNat tail))) (encodeInt tULong (Int.ofNat tail)) ks
+          hfn1 (by rw [hdT]; rfl) (by rw [hdT, htT]; rfl)
+          (by rw [htT]; exact encodeObj_ulong_ok G.prog.tagEnv _ htail_range)
+          (by rw [htT, encodeInt_length, hszL]; rfl)
+          (by rw [htT]; exact represents_ulong_ok G.prog.tagEnv _ htail_range) $$ HrawT
+        iintro !> HvarT
+        have hloadT1 : ⊢ ROEval (GF := GF) ⊤ a1 (.load tSize (.localAddr 5))
+            (.ofInt tULong (Int.ofNat tail))
+            (Var slT (.specified (.int tULong (Int.ofNat tail)))) := by
+          simpa only [hdT] using roEval_load_var_int a1 slT tULong (Int.ofNat tail)
+            ringBufProg_fn_rb_push htT hfn1 (by rw [hdT]; rfl) (by rw [hdT]; rfl)
+        -- Re-merge HvarP, HsHead, HsCount
         ihave HsHead : Slice aid 32 1 am Eeff (encodeInt tULong (Int.ofNat head)) $$ [Hh1 Hh2]
         · iapply rb_slice_merge_half; iframe Hh1 Hh2
         ihave HsCount : Slice aid 40 1 am Eeff (encodeInt tULong (Int.ofNat elems.length)) $$ [Hc1 Hc2]
         · iapply rb_slice_merge_half; iframe Hc1 Hc2
-        ihave HptP : PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB 1
-            (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) $$ [Hp1 Hp2]
-        · iapply rb_local_ptr_merge_half aidP amP tRB _ (by simp) htag hszP' hszP (by decide)
-          iframe Hp1 Hp2
+        ihave HvarP : Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) $$ [HcloseP Hp1 Hp2]
+        · iapply HcloseP $$ Hp1 Hp2
         -- Block 3: rb->data[tail] = value
-        iapply wp_transfer_block a1 3 ks ringBufProg_fn_rb_push ringBufProg_fn_rb_push.blocks[3] hfn1 rfl rfl
-        iintro !>
-        iapply wp_stmt_eval a1 3 2 _ ks ringBufProg_fn_rb_push ringBufProg_fn_rb_push.blocks[3] hfn1 rfl rfl
-        iintro !>
-        simp only [tULong_eq, tUInt_eq, qNone_eq]
+        c11_cfg
+        simp only [qNone_eq]
         icases RBDataSlices_acc aid am Eeff 0 1 arr tail htail_lt $$ Hdata with ⟨HslotTail, HdataRest⟩
         have hvtaTail := rb_vta_data true aid am Eeff tRB [] 0 tail htail_lt htag hov
         ihave HwptTail : WritablePointsTo am Eeff (rbDataElemPtr aid tRB [] tail) tUInt32 1
@@ -2579,44 +2081,35 @@ theorem rb_push_spec (hprog : G.prog = ringBufProg)
         · unfold WritablePointsTo; isplitr; · ipureintro; exact hro
           · iapply slice_uint_to_wpt aid am Eeff (tail * 4) (rbDataElemPtr aid tRB [] tail) 1 (arr tail) hvtaTail (harr tail htail_lt)
             rw [show 0 + tail * 4 = tail * 4 by omega]; iexact HslotTail
-        ihave HptTval : PointsTo amT (.declared tSize) (C11.initialDeclaredPtr aidT tSize) tSize 1
-            (.specified (.int tULong (Int.ofNat tail))) $$ [HsTval]
-        · iapply slice_ulong_to_wpt aidT amT (.declared tSize) 0 (C11.initialDeclaredPtr aidT tSize) 1 (Int.ofNat tail) hvtaT htail_range
-          iexact HsTval
         iapply wp_store_ro_sep a1 am Eeff (rbDataElemPtr aid tRB [] tail) tUInt32
           (.specified (.int tUInt (arr tail))) (.specified (.int tUInt val)) (encodeInt tUInt val)
           _ _ (Frame.stmt a1 (.next 2) :: ks)
-          iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB 1
-                  (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) ∗
+          iprop(Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
                 Slice aid 32 1 am Eeff (encodeInt tULong (Int.ofNat head)) ∗
-                PointsTo amT (.declared tSize) (C11.initialDeclaredPtr aidT tSize) tSize 1
-                  (.specified (.int tULong (Int.ofNat tail))))
-          iprop(PointsTo amV (.declared tUInt32) (C11.initialDeclaredPtr aidV tUInt32) tUInt32 1
-                  (.specified (.int tUInt val)))
+                Var slT (.specified (.int tULong (Int.ofNat tail))))
+          iprop(Var slV (.specified (.int tUInt val)))
           (fun aid' dom idx heq => by
             have ha : aid' = aid := by simp [rbDataElemPtr] at heq; exact heq.1.symm
             subst ha; exact hnc.2.2 tail aid' dom idx heq)
           hencV (by rw [hlenV, hszU]) hrepV (rb_effWrite_data true aid am Eeff tRB [] 0 tail htail_lt htag hov)
-          $$ [HptP HsHead HptTval] HptV HwptTail
-        · iframe HptP HsHead HptTval
+          $$ [HvarP HsHead HvarT] HvarV HwptTail
+        · iframe HvarP HsHead HvarT
         · iintro ⟨Hp, Hh, Ht⟩
-          iapply wpΔ_rb_data_elem_addr a1 ringBufProg_fn_rb_push 3 aidP amP 1 aid am Eeff 32 1
+          iapply wpΔ_rb_data_elem_addr a1 3 _ aid am Eeff 32 1
             (encodeInt tULong (Int.ofNat head)) (.load tSize (.localAddr 5)) tail _
-            htag hfn1 hslotP1 htyP htail_lt (by rw [encodeInt_length]; decide)
-            (wpΔ_load_local_ulong_ro_sep a1 ringBufProg_fn_rb_push 5 aidT amT (Int.ofNat tail) 1 hfn1 hslotT1 htyT)
+            htag htail_lt (by rw [encodeInt_length]; decide) hloadP1 hloadT1
             $$ Hp Hh Ht
           iintro Hp' Hh' Ht'; isplitr; · ipureintro; rfl
           · iframe Hp' Hh' Ht'
         · iintro Hv
           iapply wpΔ_wand $$ [Hv] []
-          · iapply wpΔ_load_local_uint_ro_sep a1 ringBufProg_fn_rb_push 4 aidV amV val 1 hfn1 hslotV1 htyV $$ Hv
+          · iapply hloadV1 $$ Hv
           · iintro %v ⟨%hv, Hv'⟩; subst hv
             isplitr; · ipureintro; rfl
             · iexact Hv'
-        · iintro ⟨HptP, HsHead, HptTval⟩ HptV HwptTailNew
+        · iintro ⟨HvarP, HsHead, HvarT⟩ HvarV HwptTailNew
           dsimp only [finish]
-          iapply wp_resume_stmt_next
-          iintro !>
+          c11_cfg
           iapply rb_unpack_int aid am Eeff (rbDataElemPtr aid tRB [] tail) tUInt (tail * 4) val
             (rb_loc_unique_data aid am Eeff tail htag) $$ HwptTailNew
           iintro HsTailNew
@@ -2625,11 +2118,7 @@ theorem rb_push_spec (hprog : G.prog = ringBufProg)
           · iapply HdataRest
             rw [show 0 + tail * 4 = tail * 4 by omega]; iexact HsTailNew
           -- Block 2: rb->count = rb->count + (ulong) 1
-          iapply wp_transfer_block a1 2 ks ringBufProg_fn_rb_push ringBufProg_fn_rb_push.blocks[2] hfn1 rfl rfl
-          iintro !>
-          iapply wp_stmt_eval a1 2 1 _ ks ringBufProg_fn_rb_push ringBufProg_fn_rb_push.blocks[2] hfn1 rfl rfl
-          iintro !>
-          simp only [tULong_eq, qNone_eq]
+          simp only [qNone_eq]
           have hc1r : inRange tULong (Int.ofNat (elems.length + 1)) = true :=
             inRange_ulong_of_lt (elems.length + 1) (by omega)
           have hinc_eval : C11.evalTermBinOp .add tULong (.ofInt tULong (Int.ofNat elems.length)) (.ofInt tULong 1) =
@@ -2643,17 +2132,18 @@ theorem rb_push_spec (hprog : G.prog = ringBufProg)
           · unfold WritablePointsTo; isplitr; · ipureintro; exact hro
             · iapply slice_ulong_to_wpt aid am Eeff 40 (rbCountPtr aid tRB []) 1 (Int.ofNat elems.length) hvtaC hcr
               iexact HsCount
-          icases rb_PointsTo_split_half amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB
-              (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) $$ HptP with ⟨Hp1, Hp2⟩
+          have hshP := var_share_half (GF := GF) slP (.specified (.ptr (.obj aid (.single tRB []) 0)))
+          simp only [htP] at hshP
+          icases hshP $$ HvarP with ⟨Hp1, Hp2, HcloseP⟩
           icases rb_slice_split_half aid 32 am Eeff (encodeInt tULong (Int.ofNat head)) 1 $$ HsHead with ⟨Hh1, Hh2⟩
           iapply wp_store_compat_read_self a1 am Eeff (rbCountPtr aid tRB []) tSize
             (.specified (.int tULong (Int.ofNat elems.length))) (.specified (.int tULong (Int.ofNat (elems.length + 1))))
             (encodeInt tULong (Int.ofNat (elems.length + 1))) _ _ (Frame.stmt a1 (.next 1) :: ks)
-            iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB (Qp.half 1)
-                    (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) ∗
+            iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
+                    (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
                   Slice aid 32 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat head)))
-            iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB (Qp.half 1)
-                    (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) ∗
+            iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
+                    (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
                   Slice aid 32 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat head)))
             aid 40 (encodeInt tULong (Int.ofNat elems.length)) hro
             (rb_loc_unique_count aid am Eeff htag) (fun _ hr => rep_int_bytes hr)
@@ -2666,16 +2156,16 @@ theorem rb_push_spec (hprog : G.prog = ringBufProg)
           · iframe Hp1 Hh1
           · iframe Hp2 Hh2
           · iintro ⟨Hp1, Hh1⟩ HptCh
-            iapply wpΔ_rb_field_addr a1 ringBufProg_fn_rb_push 3 aidP amP (Qp.half 1) aid am Eeff
+            iapply wpΔ_rb_field_addr a1 3 _ aid am Eeff
               32 (Qp.half 1) (encodeInt tULong (Int.ofNat head)) "count" (rbCountPtr aid tRB [])
-              hfn1 hslotP1 htyP (by rw [encodeInt_length]; decide) (by simpa using hsh.2.1) $$ Hp1 Hh1
+              (by rw [encodeInt_length]; decide) (by simpa using hsh.2.1) hloadP1Pt $$ Hp1 Hh1
             iintro Hp1' Hh1'; isplitr; · ipureintro; rfl
             · iframe Hp1' Hh1' HptCh
           · iintro ⟨Hp2, Hh2⟩ HptCh
             iapply wpΔ_binOp_ro a1 .add tULong _ _ (.ofInt tULong (Int.ofNat elems.length)) (.ofInt tULong 1)
               (.ofInt tULong (Int.ofNat (elems.length + 1)))
-              iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB (Qp.half 1)
-                      (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) ∗
+              iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
+                      (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
                     Slice aid 32 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat head)) ∗
                     PointsTo am Eeff (rbCountPtr aid tRB []) tSize (Qp.half 1)
                       (.specified (.int tULong (Int.ofNat elems.length))))
@@ -2686,9 +2176,9 @@ theorem rb_push_spec (hprog : G.prog = ringBufProg)
               iapply rb_unpack_int_ro aid am Eeff (rbCountPtr aid tRB []) tULong (Qp.half 1) 40
                 (Int.ofNat elems.length) (rb_loc_unique_count aid am Eeff htag) $$ HptCh
               iintro HsCh
-              iapply wpΔ_load_rb_count_ro_sep a1 ringBufProg_fn_rb_push 3 aidP amP (Qp.half 1) aid am Eeff (Qp.half 1)
+              iapply wpΔ_load_rb_count_ro_sep a1 3 _ aid am Eeff (Qp.half 1)
                 (Int.ofNat elems.length) 32 (Qp.half 1) (encodeInt tULong (Int.ofNat head))
-                htag hfn1 hslotP1 htyP hov hcr (by rw [encodeInt_length]; decide) $$ Hp2 Hh2 HsCh
+                htag hov hcr (by rw [encodeInt_length]; decide) hloadP1Pt $$ Hp2 Hh2 HsCh
               iintro Hp2' Hh2' HsCh'; isplitr; · ipureintro; rfl
               · ihave HptCh' : PointsTo am Eeff (rbCountPtr aid tRB []) tSize (Qp.half 1)
                     (.specified (.int tULong (Int.ofNat elems.length))) $$ [HsCh']
@@ -2705,48 +2195,41 @@ theorem rb_push_spec (hprog : G.prog = ringBufProg)
             -- Merge Hp1/Hp2 and Hh1/Hh2
             ihave HsHeadNew : Slice aid 32 1 am Eeff (encodeInt tULong (Int.ofNat head)) $$ [Hh1 Hh2]
             · iapply rb_slice_merge_half; iframe Hh1 Hh2
-            ihave HptPfull : PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB 1
-                (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) $$ [Hp1 Hp2]
-            · iapply rb_local_ptr_merge_half aidP amP tRB _ (by simp) htag hszP' hszP (by decide)
-              iframe Hp1 Hp2
+            ihave HvarPfull : Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) $$ [HcloseP Hp1 Hp2]
+            · iapply HcloseP $$ Hp1 Hp2
             iapply rb_unpack_int aid am Eeff (rbCountPtr aid tRB []) tULong 40
               (Int.ofNat (elems.length + 1)) (rb_loc_unique_count aid am Eeff htag) $$ HwptCnew
             iintro HsCountNew
             -- Block 1: return 1
-            iapply wp_transfer_block a1 1 ks ringBufProg_fn_rb_push ringBufProg_fn_rb_push.blocks[1] hfn1 rfl rfl
+            iapply wp_transfer_block a1 1 ks ringBufProg_fn_rb_push ringBufProg_fn_rb_push.blocks[1]
+              hfn1 rfl rfl
             iintro !>
-            iapply wp_stmt_ret_some a1 1 _ ks ringBufProg_fn_rb_push ringBufProg_fn_rb_push.blocks[1] hfn1 rfl rfl
+            iapply wp_stmt_ret_some a1 1 _ ks ringBufProg_fn_rb_push ringBufProg_fn_rb_push.blocks[1]
+              hfn1 rfl rfl
             iintro !>
-            simp only [tInt_eq]
             iapply wp_term_val
             iintro !>
             dsimp only [finish]
-            rw [show Val.loaded (.specified (.int tInt 1)) = Val.ofInt tInt 1 from rfl]
             iapply wp_resume_stmt_ret
             iintro !>
-            ihave HfbT : FullBlock aidT amT (.declared tSize) $$ [HptTval]
-            · iapply rb_int_pt_to_fullBlock aidT amT tULong 8 (Int.ofNat tail) hszT hszL $$ HptTval
-            iapply wp_transfer_pop_slot a1 3 5 aidT [] [] (.ret (.ofInt tInt 1)) ks
-              ringBufProg_fn_rb_push [] tSize amT (.declared tSize) (by omega) hfn1 rfl rfl
-              (by simp [a1, C11.Activation.scopePath, C11.commonPrefixLen]) $$ HsaT HfbT
+            rw [show Val.loaded (.specified (.int { signedness := .signed, rank := .int } 1)) = Val.ofInt tInt 1 from rfl]
+            iapply wp_transfer_pop_var a1 3 slT [] [] (.ret (.ofInt tInt 1)) ks
+              ringBufProg_fn_rb_push [] (.specified (.int tULong (Int.ofNat tail)))
+              hfn1 (by simp [a1, hdT]) rfl
+              (by simp [a1, C11.Activation.scopePath, C11.commonPrefixLen]) $$ HvarT
             iintro !>
-            iapply wp_transfer_pop_empty ⟨some 1, [⟨3, []⟩], [(4, aidV), (3, aidP)]⟩ 3 [] (.ret (.ofInt tInt 1)) ks
+            iapply wp_transfer_pop_empty ⟨some 1, [⟨3, []⟩], [(4, slV.aid), (3, slP.aid)]⟩ 3 [] (.ret (.ofInt tInt 1)) ks
               ringBufProg_fn_rb_push [] hfn0 rfl rfl (by simp [C11.Activation.scopePath, C11.commonPrefixLen])
             iintro !>
-            ihave HfbV : FullBlock aidV amV (.declared tUInt32) $$ [HptV]
-            · iapply rb_int_pt_to_fullBlock aidV amV tUInt 4 val hszV' hszU $$ HptV
-            iapply wp_transfer_ret_param a0 4 aidV [(3, aidP)] (.ofInt tInt 1) ks
-              ringBufProg_fn_rb_push tUInt32 amV (.declared tUInt32) (by omega) hfn0 rfl rfl $$ HsaV HfbV
+            iapply wp_transfer_ret_var a0 slV [(3, slP.aid)] (.ofInt tInt 1) ks
+              ringBufProg_fn_rb_push _ hfn0 rfl (by simp [a0, hdV]) $$ HvarV
             iintro !>
-            ihave HfbP : FullBlock aidP amP (.declared pRB) $$ [HptPfull]
-            · iapply rb_ptr_pt_to_fullBlock aidP amP tRB _ hszP' hszP $$ HptPfull
-            iapply wp_transfer_ret_param ⟨some 1, [], [(3, aidP)]⟩ 3 aidP [] (.ofInt tInt 1) ks
-              ringBufProg_fn_rb_push pRB amP (.declared pRB) (by omega) hfn0 rfl rfl $$ HsaP HfbP
+            iapply wp_transfer_ret_var ⟨some 1, [], [(3, slP.aid)]⟩ slP [] (.ofInt tInt 1) ks
+              ringBufProg_fn_rb_push _ hfn0 rfl (by simp [hdP]) $$ HvarPfull
             iintro !>
-            iapply wp_transfer_ret_done _ _ ks rfl rfl
-            iintro !>
-            rw [ite_eq_right hfull]
+            c11_cfg
             dsimp only [finish]
+            rw [ite_eq_right hfull]
             iapply Hcont
             iexists aid, am, Eeff, tRB, [], 0, arr', head
             isplitr [HdataNew HsHeadNew HsCountNew]
@@ -2800,11 +2283,15 @@ theorem rb_pop_spec (hprog : G.prog = ringBufProg)
   have h1L : inRange tULong 1 = true := by decide
   have h8L : inRange tULong 8 = true := by decide
   have hencP : C11.encodeObj G.prog.tagEnv pRB (.specified (.ptr p)) = some (C11.encodePtr p) :=
-    Examples.Basic.encodeObj_ptr_ok G.prog.tagEnv tRB p
+    Examples.Common.encodeObj_ptr_ok G.prog.tagEnv tRB p
   have hlenP : (C11.encodePtr p).length = 8 := C11.encodePtr_length p
+  have hrepP : C11.Represents G.prog.tagEnv pRB (C11.encodePtr p) (.specified (.ptr p)) :=
+    Examples.Common.represents_ptr_ok G.prog.tagEnv tRB p hszP
   have hencPO : C11.encodeObj G.prog.tagEnv pUInt (.specified (.ptr pOut)) = some (C11.encodePtr pOut) :=
-    Examples.Basic.encodeObj_ptr_ok G.prog.tagEnv tUInt32 pOut
+    Examples.Common.encodeObj_ptr_ok G.prog.tagEnv tUInt32 pOut
   have hlenPO : (C11.encodePtr pOut).length = 8 := C11.encodePtr_length pOut
+  have hrepPO : C11.Represents G.prog.tagEnv pUInt (C11.encodePtr pOut) (.specified (.ptr pOut)) :=
+    Examples.Common.represents_ptr_ok G.prog.tagEnv tUInt32 pOut hszPU
   iintro Hrb Hout Hcont
   unfold WritableRingBuf RingBufRep
   icases Hrb with ⟨%aid, %am, %Eeff, %root, %basePath, %baseOff, %arr, %head,
@@ -2816,20 +2303,20 @@ theorem rb_pop_spec (hprog : G.prog = ringBufProg)
   have hnc := rb_notConst_field true am Eeff tRB [] 0 hov htag
   have hhr : inRange tULong (Int.ofNat head) = true := inRange_ulong_of_lt head (by omega)
   have hcr : inRange tULong (Int.ofNat elems.length) = true := inRange_ulong_of_lt elems.length (by omega)
-  -- Bind params `rb` (6) and `out` (7)
-  iapply wp_bindParams_cons 2 6 pRB (.ofPtr (PtrVal.obj aid (.single tRB []) 0))
+  -- Bind params `rb` (6) and `out` (7) as bundled `Var`s
+  iapply wp_bindParams_cons_var 2 6 pRB (.ofPtr (PtrVal.obj aid (.single tRB []) 0))
     (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) [(7, pUInt, .ofPtr pOut)] []
     ringBufProg_fn_rb_pop.entry ks ringBufProg_fn_rb_pop.constParams
-    (C11.encodePtr (PtrVal.obj aid (.single tRB []) 0)) rfl (by omega) hencP (by omega)
-  iintro !> %aidP %amP %⟨hdurP, horigP, hszP', hroP⟩ #HiP HlP HsP
-  iapply wp_bindParams_cons 2 7 pUInt (.ofPtr pOut) (.specified (.ptr pOut)) [] [(6, aidP)]
+    (C11.encodePtr (PtrVal.obj aid (.single tRB []) 0)) rfl (by omega) hencP (by omega) hrepP
+  iintro !> %slP %⟨hdP, htP, _hroP⟩ HvarP
+  iapply wp_bindParams_cons_var 2 7 pUInt (.ofPtr pOut) (.specified (.ptr pOut)) [] [(6, slP.aid)]
     ringBufProg_fn_rb_pop.entry ks ringBufProg_fn_rb_pop.constParams
-    (C11.encodePtr pOut) rfl (by omega) hencPO (by omega)
-  iintro !> %aidO %amO %⟨hdurO, horigO, hszO', hroO⟩ #HiO HlO HsO
-  iapply wp_bindParams_nil_any 2 [(7, aidO), (6, aidP)] ringBufProg_fn_rb_pop.entry ks
+    (C11.encodePtr pOut) rfl (by omega) hencPO (by omega) hrepPO
+  iintro !> %slO %⟨hdO, htO, _hroO⟩ HvarO
+  iapply wp_bindParams_nil_any 2 [(7, slO.aid), (6, slP.aid)] ringBufProg_fn_rb_pop.entry ks
     ringBufProg_fn_rb_pop.constParams
   iintro !>
-  let a0 : Activation := ⟨some 2, [], [(7, aidO), (6, aidP)]⟩
+  let a0 : Activation := ⟨some 2, [], [(7, slO.aid), (6, slP.aid)]⟩
   have hfn0 : a0.fn.bind (C11.lookupFunById G.prog) = some ringBufProg_fn_rb_pop := by rw [hprog]; rfl
   have hentry : ringBufProg_fn_rb_pop.entry = 6 := rfl
   rw [hentry]
@@ -2838,55 +2325,51 @@ theorem rb_pop_spec (hprog : G.prog = ringBufProg)
   iintro !>
   iapply wp_enterScope_nil
   iintro !>
-  let a1 : Activation := ⟨some 2, [⟨5, []⟩], [(7, aidO), (6, aidP)]⟩
-  let a2 : Activation := ⟨some 2, [⟨6, []⟩, ⟨5, []⟩], [(7, aidO), (6, aidP)]⟩
+  let a1 : Activation := ⟨some 2, [⟨5, []⟩], [(7, slO.aid), (6, slP.aid)]⟩
+  let a2 : Activation := ⟨some 2, [⟨6, []⟩, ⟨5, []⟩], [(7, slO.aid), (6, slP.aid)]⟩
   have hfn1 : a1.fn.bind (C11.lookupFunById G.prog) = some ringBufProg_fn_rb_pop := by rw [hprog]; rfl
-  have hfn2 : a2.fn.bind (C11.lookupFunById G.prog) = some ringBufProg_fn_rb_pop := by rw [hprog]; rfl
-  have hslotP1 : C11.lookupSlot a1 6 = some aidP := rfl
-  have hslotO1 : C11.lookupSlot a1 7 = some aidO := rfl
-  have htyP : C11.lookupDeclType ringBufProg_fn_rb_pop 6 = some pRB := rfl
-  have htyO : C11.lookupDeclType ringBufProg_fn_rb_pop 7 = some pUInt := rfl
-  ihave HptP : PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB 1
-      (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) $$ [HsP]
-  · iapply rb_ptr_slice_to_pt aidP amP tRB _ 1 htag hszP' hszP $$ HsP
-  ihave HptO : PointsTo amO (.declared pUInt) (C11.initialDeclaredPtr aidO pUInt) pUInt 1
-      (.specified (.ptr pOut)) $$ [HsO]
-  · iapply rb_ptr_slice_to_pt aidO amO tUInt32 pOut 1 htag hszO' hszPU $$ HsO
-  ihave HsaP : stackAlloc (GF := GF) (C11.initialDeclaredPtr aidP pRB) pRB $$ [HlP]
-  · unfold stackAlloc; iexists aidP, amP; isplitr; · ipureintro; exact ⟨rfl, hdurP, horigP, hroP⟩
-    · iframe HiP HlP
-  ihave HsaO : stackAlloc (GF := GF) (C11.initialDeclaredPtr aidO pUInt) pUInt $$ [HlO]
-  · unfold stackAlloc; iexists aidO, amO; isplitr; · ipureintro; exact ⟨rfl, hdurO, horigO, hroO⟩
-    · iframe HiO HlO
+  have hloadP1 : ⊢ ROEval (GF := GF) ⊤ a1 (.load pRB (.localAddr 6))
+      (.ofPtr (.obj aid (.single tRB []) 0))
+      (Var slP (.specified (.ptr (.obj aid (.single tRB []) 0)))) := by
+    simpa only [hdP] using roEval_load_var_ptr a1 slP qNone tRB (.obj aid (.single tRB []) 0)
+      ringBufProg_fn_rb_pop htP hfn1 (by rw [hdP]; rfl) (by rw [hdP]; rfl)
+  have hloadP1Pt : ⊢ ROEval (GF := GF) ⊤ a1 (.load pRB (.localAddr 6))
+      (.ofPtr (.obj aid (.single tRB []) 0))
+      (PointsTo (slP.place G.prog.tagEnv).am (.declared pRB)
+        (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
+        (.specified (.ptr (.obj aid (.single tRB []) 0)))) := by
+    have h := roEval_load_local_pt_ptr (GF := GF) (E := ⊤) a1 slP qNone tRB (Qp.half 1)
+      (.obj aid (.single tRB []) 0) ringBufProg_fn_rb_pop htP hfn1 (by rw [hdP]; rfl) (by rw [hdP]; rfl)
+    simpa only [hdP, htP] using h
+  have hloadO1 : ⊢ ROEval (GF := GF) ⊤ a1 (.load pUInt (.localAddr 7))
+      (.ofPtr pOut)
+      (Var slO (.specified (.ptr pOut))) := by
+    simpa only [hdO] using roEval_load_var_ptr a1 slO qNone tUInt32 pOut
+      ringBufProg_fn_rb_pop htO hfn1 (by rw [hdO]; rfl) (by rw [hdO]; rfl)
   -- Block 6: branch (rb->count == (ulong) 0) 5 4
-  iapply wp_transfer_block a1 6 ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[6] hfn1 rfl rfl
-  iintro !>
-  iapply wp_stmt_branch a1 6 5 4 _ ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[6] hfn1 rfl rfl
-  iintro !>
+  c11_cfg
   iapply wp_expr_ro a1 _ (Frame.stmt a1 (.branch 5 4) :: ks)
-  simp only [tULong_eq, tInt_eq, qNone_eq]
+  simp only [qNone_eq]
   iapply wpΔ_binOp_ro a1 .eq tULong _ _ (.ofInt tULong (Int.ofNat elems.length)) (.ofInt tULong 0)
     (.ofInt tInt (if Int.ofNat elems.length = 0 then 1 else 0))
-    iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB 1
-            (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) ∗
+    iprop(Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
           Slice aid 32 1 am Eeff (encodeInt tULong (Int.ofNat head)) ∗
           Slice aid 40 1 am Eeff (encodeInt tULong (Int.ofNat elems.length)))
     iprop(emp)
     (evalTermBinOp_eq_ulong (Int.ofNat elems.length) 0 hcr h0L)
-    $$ [HptP HsHead HsCount] []
-  · iframe HptP HsHead HsCount
+    $$ [HvarP HsHead HsCount] []
+  · iframe HvarP HsHead HsCount
   · itrivial
   · iintro ⟨Hp, Hh, Hc⟩
-    iapply wpΔ_load_rb_count_ro_sep a1 ringBufProg_fn_rb_pop 6 aidP amP 1 aid am Eeff 1
+    iapply wpΔ_load_rb_count_ro_sep a1 6 _ aid am Eeff 1
       (Int.ofNat elems.length) 32 1 (encodeInt tULong (Int.ofNat head))
-      htag hfn1 hslotP1 htyP hov hcr (by rw [encodeInt_length]; decide) $$ Hp Hh Hc
+      htag hov hcr (by rw [encodeInt_length]; decide) hloadP1 $$ Hp Hh Hc
     iintro Hp' Hh' Hc'; isplitr; · ipureintro; rfl
     · iframe Hp' Hh' Hc'
   · iintro _
     rw [show Val.ofInt tULong 0 = .ofInt tULong (C11.convInt tULong 0) from rfl]
-    iapply wpΔ_convInt_val_ro a1 tULong tInt 0 iprop(emp) (by decide)
-    itrivial
-  · iintro ⟨HptP, HsHead, HsCount⟩ _
+    c11_pures; isplitr; (ipureintro; rfl); itrivial
+  · iintro ⟨HvarP, HsHead, HsCount⟩ _
     dsimp only [finish]
     cases elems with
     | nil =>
@@ -2898,35 +2381,21 @@ theorem rb_pop_spec (hprog : G.prog = ringBufProg)
       iintro !>
       iapply wp_enterScope_nil
       iintro !>
-      iapply wp_transfer_block a2 5 ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[5] hfn2 rfl rfl
-      iintro !>
-      iapply wp_stmt_ret_some a2 5 _ ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[5] hfn2 rfl rfl
-      iintro !>
-      simp only [tInt_eq]
+      c11_cfg
       iapply wp_term_val
       iintro !>
-      dsimp only [finish]
-      rw [show Val.loaded (.specified (.int tInt 0)) = Val.ofInt tInt 0 from rfl]
-      iapply wp_resume_stmt_ret
-      iintro !>
-      iapply wp_transfer_pop_empty a2 6 [⟨5, []⟩] (.ret (.ofInt tInt 0)) ks
-        ringBufProg_fn_rb_pop [] hfn2 rfl rfl (by simp [a2, C11.Activation.scopePath, C11.commonPrefixLen])
-      iintro !>
-      iapply wp_transfer_pop_empty ⟨some 2, [⟨5, []⟩], [(7, aidO), (6, aidP)]⟩ 5 [] (.ret (.ofInt tInt 0)) ks
+      dsimp only [finish, a2]
+      c11_cfg
+      iapply wp_transfer_pop_empty ⟨some 2, [⟨5, []⟩], [(7, slO.aid), (6, slP.aid)]⟩ 5 [] (.ret (.ofInt tInt 0)) ks
         ringBufProg_fn_rb_pop [] hfn0 rfl rfl (by simp [C11.Activation.scopePath, C11.commonPrefixLen])
       iintro !>
-      ihave HfbO : FullBlock aidO amO (.declared pUInt) $$ [HptO]
-      · iapply rb_ptr_pt_to_fullBlock aidO amO tUInt32 pOut hszO' hszPU $$ HptO
-      iapply wp_transfer_ret_param a0 7 aidO [(6, aidP)] (.ofInt tInt 0) ks
-        ringBufProg_fn_rb_pop pUInt amO (.declared pUInt) (by omega) hfn0 rfl rfl $$ HsaO HfbO
+      iapply wp_transfer_ret_var a0 slO [(6, slP.aid)] (.ofInt tInt 0) ks
+        ringBufProg_fn_rb_pop _ hfn0 rfl (by simp [a0, hdO]) $$ HvarO
       iintro !>
-      ihave HfbP : FullBlock aidP amP (.declared pRB) $$ [HptP]
-      · iapply rb_ptr_pt_to_fullBlock aidP amP tRB _ hszP' hszP $$ HptP
-      iapply wp_transfer_ret_param ⟨some 2, [], [(6, aidP)]⟩ 6 aidP [] (.ofInt tInt 0) ks
-        ringBufProg_fn_rb_pop pRB amP (.declared pRB) (by omega) hfn0 rfl rfl $$ HsaP HfbP
+      iapply wp_transfer_ret_var ⟨some 2, [], [(6, slP.aid)]⟩ slP [] (.ofInt tInt 0) ks
+        ringBufProg_fn_rb_pop _ hfn0 rfl (by simp [hdP]) $$ HvarP
       iintro !>
-      iapply wp_transfer_ret_done _ _ ks rfl rfl
-      iintro !>
+      c11_cfg
       dsimp only [finish]
       iapply Hcont $$ [Hdata HsHead HsCount] Hout
       iexists aid, am, Eeff, tRB, [], 0, arr, head
@@ -2953,20 +2422,12 @@ theorem rb_pop_spec (hprog : G.prog = ringBufProg)
       have hlenX : (encodeInt tUInt x).length = 4 := encodeInt_length tUInt x
       have hrepX : C11.Represents G.prog.tagEnv tUInt32 (encodeInt tUInt x) (.specified (.int tUInt x)) :=
         represents_uint_ok G.prog.tagEnv x hx_range
-      -- Helper to merge two half-shares of HptP
-      have hlocP : ∀ a' o', C11.IrisLogic.validTypedAccess G.prog.tagEnv amP (.declared pRB)
-          (C11.initialDeclaredPtr aidP pRB) pRB a' o' → a' = aidP ∧ o' = 0 := by
-        intro a' o' hv; refine ⟨hv.1.symm, ?_⟩
-        rcases hv with ⟨_, di, hdom, _, _, hoff, _, _, _⟩
-        rw [htag] at hdom
-        have hdi : di = ⟨0, pRB, 8, 1⟩ := by
-          have : C11.resolveDomain rbTagEnv (.single pRB []) = some ⟨0, pRB, 8, 1⟩ := by decide
-          rw [this] at hdom; exact (Option.some.inj hdom).symm
-        subst hdi; simp at hoff; exact hoff
       -- Block 4: *out = rb->data[rb->head]
-      iapply wp_transfer_block a1 4 ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[4] hfn1 rfl rfl
+      iapply wp_transfer_block a1 4 ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[4]
+        hfn1 rfl rfl
       iintro !>
-      iapply wp_stmt_eval a1 4 3 _ ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[4] hfn1 rfl rfl
+      iapply wp_stmt_eval a1 4 _ _ ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[4]
+        hfn1 rfl rfl
       iintro !>
       simp only [tULong_eq, tUInt_eq, qNone_eq]
       unfold WritableUInt
@@ -2984,10 +2445,8 @@ theorem rb_pop_spec (hprog : G.prog = ringBufProg)
         iapply heq_sl; iexact HslotH
       iapply wp_store_ro_sep a1 amOut EOut (C11.initialDeclaredPtr aidOut tUInt32) tUInt32
         lvOut (.specified (.int tUInt x)) (encodeInt tUInt x) _ _ (Frame.stmt a1 (.next 3) :: ks)
-        iprop(PointsTo amO (.declared pUInt) (C11.initialDeclaredPtr aidO pUInt) pUInt 1
-                (.specified (.ptr (C11.initialDeclaredPtr aidOut tUInt32))))
-        iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB 1
-                (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) ∗
+        (Var slO (.specified (.ptr (C11.initialDeclaredPtr aidOut tUInt32))))
+        iprop(Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
               Slice aid 32 1 am Eeff (encodeInt tULong (Int.ofNat head)) ∗
               Slice aid 40 1 am Eeff (encodeInt tULong (Int.ofNat (x :: rest).length)) ∗
               PointsTo am Eeff (rbDataElemPtr aid tRB [] head) tUInt32 1 (.specified (.int tUInt x)))
@@ -2995,40 +2454,40 @@ theorem rb_pop_spec (hprog : G.prog = ringBufProg)
           have ha : a' = aidOut := by simp [C11.initialDeclaredPtr] at heq; exact heq.1.symm
           subst ha; exact rb_notConst_uint amOut htag horigOut a' dom idx heq)
         hencX (by rw [hlenX, hszU]) hrepX (rb_effWrite_uint aidOut amOut EOut htag heffOut)
-        $$ HptO [HptP HsHead HsCount HptSlotH] HwptOut
-      · iframe HptP HsHead HsCount HptSlotH
-      · iapply wpΔ_load_local_ptr_ro_sep a1 ringBufProg_fn_rb_pop 7 aidO amO tUInt32
-          (C11.initialDeclaredPtr aidOut tUInt32) 1 hfn1 hslotO1 htyO
+        $$ HvarO [HvarP HsHead HsCount HptSlotH] HwptOut
+      · iframe HvarP HsHead HsCount HptSlotH
+      · iapply hloadO1
       · iintro ⟨Hp, Hh, Hc, Hsl⟩
-        icases rb_PointsTo_split_half amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB
-            (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) $$ Hp with ⟨Hp1, Hp2⟩
+        have hshP := var_share_half (GF := GF) slP (.specified (.ptr (.obj aid (.single tRB []) 0)))
+        simp only [htP] at hshP
+        icases hshP $$ Hp with ⟨Hp1, Hp2, HcloseP⟩
         icases rb_slice_split_half aid 40 am Eeff (encodeInt tULong (Int.ofNat (x :: rest).length)) 1 $$ Hc with ⟨Hc1, Hc2⟩
         iapply wpΔ_load_int_ro_sep a1 am Eeff (rbDataElemPtr aid tRB [] head) tUInt x 1
           (.arrayShift (.arrayDecay (.memberShift (.load pRB (.localAddr 6)) "ring_buffer" "data"))
             (.load tSize (.memberShift (.load pRB (.localAddr 6)) "ring_buffer" "head")))
-          iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB (Qp.half 1)
-                  (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) ∗
+          iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
+                  (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
                 Slice aid 40 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat (x :: rest).length)) ∗
-                (PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB (Qp.half 1)
-                   (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) ∗
+                (PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
+                   (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
                  Slice aid 40 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat (x :: rest).length)) ∗
                  Slice aid 32 1 am Eeff (encodeInt tULong (Int.ofNat head))))
           $$ [Hp1 Hc1 Hp2 Hc2 Hh] Hsl
         · iframe Hp1 Hc1 Hp2 Hc2 Hh
         · iintro ⟨Hp1, Hc1, Hp2, Hc2, Hh⟩
-          iapply wpΔ_rb_data_elem_addr a1 ringBufProg_fn_rb_pop 6 aidP amP (Qp.half 1) aid am Eeff
+          iapply wpΔ_rb_data_elem_addr a1 6 _ aid am Eeff
             40 (Qp.half 1) (encodeInt tULong (Int.ofNat (x :: rest).length))
             (.load tSize (.memberShift (.load pRB (.localAddr 6)) "ring_buffer" "head")) head
-            iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB (Qp.half 1)
-                    (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) ∗
+            iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
+                    (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
                   Slice aid 40 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat (x :: rest).length)) ∗
                   Slice aid 32 1 am Eeff (encodeInt tULong (Int.ofNat head)))
-            htag hfn1 hslotP1 htyP hhead (by rw [encodeInt_length]; decide)
+            htag hhead (by rw [encodeInt_length]; decide) hloadP1Pt
             (by
               iintro ⟨Hp2, Hc2, Hh⟩
-              iapply wpΔ_load_rb_head_ro_sep a1 ringBufProg_fn_rb_pop 6 aidP amP (Qp.half 1) aid am Eeff 1
+              iapply wpΔ_load_rb_head_ro_sep a1 6 _ aid am Eeff 1
                 (Int.ofNat head) 40 (Qp.half 1) (encodeInt tULong (Int.ofNat (x :: rest).length))
-                htag hfn1 hslotP1 htyP hov hhr (by rw [encodeInt_length]; decide) $$ Hp2 Hc2 Hh
+                htag hov hhr (by rw [encodeInt_length]; decide) hloadP1Pt $$ Hp2 Hc2 Hh
               iintro Hp2' Hc2' Hh'; isplitr; · ipureintro; rfl
               · iframe Hp2' Hc2' Hh')
             $$ Hp1 Hc1 [Hp2 Hc2 Hh]
@@ -3038,16 +2497,18 @@ theorem rb_pop_spec (hprog : G.prog = ringBufProg)
             · iframe Hp1' Hc1' Hp2' Hc2' Hh'
         · iintro ⟨Hp1, Hc1, Hp2, Hc2, Hh⟩ Hsl'
           isplitr; · ipureintro; rfl
-          · ihave HptPfull : PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB 1
-                (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) $$ [Hp1 Hp2]
-            · iapply rb_local_ptr_merge_half aidP amP tRB _ (by simp) htag hszP' hszP (by decide)
-              iframe Hp1 Hp2
+          · ihave HvarPfull : Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) $$ [HcloseP Hp1 Hp2]
+            · iapply HcloseP $$ Hp1 Hp2
             ihave HcFull : Slice aid 40 1 am Eeff (encodeInt tULong (Int.ofNat (x :: rest).length)) $$ [Hc1 Hc2]
             · iapply rb_slice_merge_half; iframe Hc1 Hc2
-            iframe HptPfull Hh HcFull Hsl'
-      · iintro HptO ⟨HptP, HsHead, HsCount, HptSlotH⟩ HwptOutNew
+            iframe HvarPfull Hh HcFull Hsl'
+      · iintro HvarO ⟨HvarP, HsHead, HsCount, HptSlotH⟩ HwptOutNew
         dsimp only [finish]
         iapply wp_resume_stmt_next
+        iintro !>
+        iapply wp_transfer_block a1 3 ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[3] hfn1 rfl rfl
+        iintro !>
+        iapply wp_stmt_eval a1 3 _ _ ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[3] hfn1 rfl rfl
         iintro !>
         iapply rb_unpack_int_ro aid am Eeff (rbDataElemPtr aid tRB [] head) tUInt 1 (head * 4) x
           (rb_loc_unique_data aid am Eeff head htag) $$ HptSlotH
@@ -3073,10 +2534,6 @@ theorem rb_pop_spec (hprog : G.prog = ringBufProg)
         have hrem_h : C11.evalTermBinOp .rem tULong (.ofInt tULong (Int.ofNat (head + 1))) (.ofInt tULong 8) =
             .ok (.ofInt tULong (Int.ofNat newHead)) := by
           rw [evalTermBinOp_rem_ulong _ _ hh1_r h8L (by decide), rb_tmod_8]
-        iapply wp_transfer_block a1 3 ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[3] hfn1 rfl rfl
-        iintro !>
-        iapply wp_stmt_eval a1 3 2 _ ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[3] hfn1 rfl rfl
-        iintro !>
         simp only [tULong_eq, tInt_eq, qNone_eq]
         have hvtaH := rb_vta_head true aid am Eeff tRB [] 0 htag hov
         ihave HwptH : WritablePointsTo am Eeff (rbHeadPtr aid tRB []) tSize 1
@@ -3084,17 +2541,18 @@ theorem rb_pop_spec (hprog : G.prog = ringBufProg)
         · unfold WritablePointsTo; isplitr; · ipureintro; exact hro
           · iapply slice_ulong_to_wpt aid am Eeff 32 (rbHeadPtr aid tRB []) 1 (Int.ofNat head) hvtaH hhr
             iexact HsHead
-        icases rb_PointsTo_split_half amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB
-            (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) $$ HptP with ⟨Hp1, Hp2⟩
+        have hshP := var_share_half (GF := GF) slP (.specified (.ptr (.obj aid (.single tRB []) 0)))
+        simp only [htP] at hshP
+        icases hshP $$ HvarP with ⟨Hp1, Hp2, HcloseP⟩
         icases rb_slice_split_half aid 40 am Eeff (encodeInt tULong (Int.ofNat (x :: rest).length)) 1 $$ HsCount with ⟨Hc1, Hc2⟩
         iapply wp_store_compat_read_self a1 am Eeff (rbHeadPtr aid tRB []) tSize
           (.specified (.int tULong (Int.ofNat head))) (.specified (.int tULong (Int.ofNat newHead)))
           (encodeInt tULong (Int.ofNat newHead)) _ _ (Frame.stmt a1 (.next 2) :: ks)
-          iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB (Qp.half 1)
-                  (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) ∗
+          iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
+                  (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
                 Slice aid 40 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat (x :: rest).length)))
-          iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB (Qp.half 1)
-                  (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) ∗
+          iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
+                  (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
                 Slice aid 40 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat (x :: rest).length)))
           aid 32 (encodeInt tULong (Int.ofNat head)) hro
           (rb_loc_unique_head aid am Eeff htag) (fun _ hr => rep_int_bytes hr)
@@ -3107,16 +2565,16 @@ theorem rb_pop_spec (hprog : G.prog = ringBufProg)
         · iframe Hp1 Hc1
         · iframe Hp2 Hc2
         · iintro ⟨Hp1, Hc1⟩ HptHh
-          iapply wpΔ_rb_field_addr a1 ringBufProg_fn_rb_pop 6 aidP amP (Qp.half 1) aid am Eeff
+          iapply wpΔ_rb_field_addr a1 6 _ aid am Eeff
             40 (Qp.half 1) (encodeInt tULong (Int.ofNat (x :: rest).length)) "head" (rbHeadPtr aid tRB [])
-            hfn1 hslotP1 htyP (by rw [encodeInt_length]; decide) (by simpa using hsh.1) $$ Hp1 Hc1
+            (by rw [encodeInt_length]; decide) (by simpa using hsh.1) hloadP1Pt $$ Hp1 Hc1
           iintro Hp1' Hc1'; isplitr; · ipureintro; rfl
           · iframe Hp1' Hc1' HptHh
         · iintro ⟨Hp2, Hc2⟩ HptHh
           iapply wpΔ_binOp_ro a1 .rem tULong _ _
             (.ofInt tULong (Int.ofNat (head + 1))) (.ofInt tULong 8) (.ofInt tULong (Int.ofNat newHead))
-            iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB (Qp.half 1)
-                    (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) ∗
+            iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
+                    (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
                   Slice aid 40 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat (x :: rest).length)) ∗
                   PointsTo am Eeff (rbHeadPtr aid tRB []) tSize (Qp.half 1)
                     (.specified (.int tULong (Int.ofNat head))))
@@ -3126,8 +2584,8 @@ theorem rb_pop_spec (hprog : G.prog = ringBufProg)
           · iintro ⟨Hp2, Hc2, HptHh⟩
             iapply wpΔ_binOp_ro a1 .add tULong _ _
               (.ofInt tULong (Int.ofNat head)) (.ofInt tULong 1) (.ofInt tULong (Int.ofNat (head + 1)))
-              iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB (Qp.half 1)
-                      (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) ∗
+              iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
+                      (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
                     Slice aid 40 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat (x :: rest).length)) ∗
                     PointsTo am Eeff (rbHeadPtr aid tRB []) tSize (Qp.half 1)
                       (.specified (.int tULong (Int.ofNat head))))
@@ -3138,9 +2596,9 @@ theorem rb_pop_spec (hprog : G.prog = ringBufProg)
               iapply rb_unpack_int_ro aid am Eeff (rbHeadPtr aid tRB []) tULong (Qp.half 1) 32
                 (Int.ofNat head) (rb_loc_unique_head aid am Eeff htag) $$ HptHh
               iintro HsHh
-              iapply wpΔ_load_rb_head_ro_sep a1 ringBufProg_fn_rb_pop 6 aidP amP (Qp.half 1) aid am Eeff (Qp.half 1)
+              iapply wpΔ_load_rb_head_ro_sep a1 6 _ aid am Eeff (Qp.half 1)
                 (Int.ofNat head) 40 (Qp.half 1) (encodeInt tULong (Int.ofNat (x :: rest).length))
-                htag hfn1 hslotP1 htyP hov hhr (by rw [encodeInt_length]; decide) $$ Hp2 Hc2 HsHh
+                htag hov hhr (by rw [encodeInt_length]; decide) hloadP1Pt $$ Hp2 Hc2 HsHh
               iintro Hp2' Hc2' HsHh'; isplitr; · ipureintro; rfl
               · ihave HptHh' : PointsTo am Eeff (rbHeadPtr aid tRB []) tSize (Qp.half 1)
                     (.specified (.int tULong (Int.ofNat head))) $$ [HsHh']
@@ -3149,14 +2607,12 @@ theorem rb_pop_spec (hprog : G.prog = ringBufProg)
                 iframe Hp2' Hc2' HptHh'
             · iintro _
               rw [show Val.ofInt tULong 1 = .ofInt tULong (C11.convInt tULong 1) from rfl]
-              iapply wpΔ_convInt_val_ro a1 tULong tInt 1 iprop(emp) (by decide)
-              itrivial
+              c11_pures; isplitr; (ipureintro; rfl); itrivial
             · iintro ⟨Hp2', Hc2', HptHh'⟩ _; isplitr; · ipureintro; rfl
               · iframe Hp2' Hc2' HptHh'
           · iintro _
             rw [show Val.ofInt tULong 8 = .ofInt tULong (C11.convInt tULong 8) from rfl]
-            iapply wpΔ_convInt_val_ro a1 tULong tInt 8 iprop(emp) (by decide)
-            itrivial
+            c11_pures; isplitr; (ipureintro; rfl); itrivial
           · iintro ⟨Hp2', Hc2', HptHh'⟩ _; isplitr; · ipureintro; rfl
             · iframe Hp2' Hc2' HptHh'
         · iintro ⟨Hp1, Hc1⟩ ⟨Hp2, Hc2⟩ HwptHnew
@@ -3178,7 +2634,7 @@ theorem rb_pop_spec (hprog : G.prog = ringBufProg)
             rw [this, wrapUnsigned_64_of_nat _ (by simp at hlen; omega)]
           iapply wp_transfer_block a1 2 ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[2] hfn1 rfl rfl
           iintro !>
-          iapply wp_stmt_eval a1 2 1 _ ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[2] hfn1 rfl rfl
+          iapply wp_stmt_eval a1 2 _ _ ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[2] hfn1 rfl rfl
           iintro !>
           simp only [tULong_eq, qNone_eq]
           have hvtaC := rb_vta_count true aid am Eeff tRB [] 0 htag hov
@@ -3191,11 +2647,11 @@ theorem rb_pop_spec (hprog : G.prog = ringBufProg)
           iapply wp_store_compat_read_self a1 am Eeff (rbCountPtr aid tRB []) tSize
             (.specified (.int tULong (Int.ofNat (x :: rest).length))) (.specified (.int tULong (Int.ofNat rest.length)))
             (encodeInt tULong (Int.ofNat rest.length)) _ _ (Frame.stmt a1 (.next 1) :: ks)
-            iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB (Qp.half 1)
-                    (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) ∗
+            iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
+                    (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
                   Slice aid 32 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat newHead)))
-            iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB (Qp.half 1)
-                    (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) ∗
+            iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
+                    (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
                   Slice aid 32 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat newHead)))
             aid 40 (encodeInt tULong (Int.ofNat (x :: rest).length)) hro
             (rb_loc_unique_count aid am Eeff htag) (fun _ hr => rep_int_bytes hr)
@@ -3208,16 +2664,16 @@ theorem rb_pop_spec (hprog : G.prog = ringBufProg)
           · iframe Hp1 Hh1
           · iframe Hp2 Hh2
           · iintro ⟨Hp1, Hh1⟩ HptCh
-            iapply wpΔ_rb_field_addr a1 ringBufProg_fn_rb_pop 6 aidP amP (Qp.half 1) aid am Eeff
+            iapply wpΔ_rb_field_addr a1 6 _ aid am Eeff
               32 (Qp.half 1) (encodeInt tULong (Int.ofNat newHead)) "count" (rbCountPtr aid tRB [])
-              hfn1 hslotP1 htyP (by rw [encodeInt_length]; decide) (by simpa using hsh.2.1) $$ Hp1 Hh1
+              (by rw [encodeInt_length]; decide) (by simpa using hsh.2.1) hloadP1Pt $$ Hp1 Hh1
             iintro Hp1' Hh1'; isplitr; · ipureintro; rfl
             · iframe Hp1' Hh1' HptCh
           · iintro ⟨Hp2, Hh2⟩ HptCh
             iapply wpΔ_binOp_ro a1 .sub tULong _ _
               (.ofInt tULong (Int.ofNat (x :: rest).length)) (.ofInt tULong 1) (.ofInt tULong (Int.ofNat rest.length))
-              iprop(PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB (Qp.half 1)
-                      (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) ∗
+              iprop(PointsTo (slP.place G.prog.tagEnv).am (.declared pRB) (C11.initialDeclaredPtr slP.aid pRB) pRB (Qp.half 1)
+                      (.specified (.ptr (.obj aid (.single tRB []) 0))) ∗
                     Slice aid 32 (Qp.half 1) am Eeff (encodeInt tULong (Int.ofNat newHead)) ∗
                     PointsTo am Eeff (rbCountPtr aid tRB []) tSize (Qp.half 1)
                       (.specified (.int tULong (Int.ofNat (x :: rest).length))))
@@ -3228,9 +2684,9 @@ theorem rb_pop_spec (hprog : G.prog = ringBufProg)
               iapply rb_unpack_int_ro aid am Eeff (rbCountPtr aid tRB []) tULong (Qp.half 1) 40
                 (Int.ofNat (x :: rest).length) (rb_loc_unique_count aid am Eeff htag) $$ HptCh
               iintro HsCh
-              iapply wpΔ_load_rb_count_ro_sep a1 ringBufProg_fn_rb_pop 6 aidP amP (Qp.half 1) aid am Eeff (Qp.half 1)
+              iapply wpΔ_load_rb_count_ro_sep a1 6 _ aid am Eeff (Qp.half 1)
                 (Int.ofNat (x :: rest).length) 32 (Qp.half 1) (encodeInt tULong (Int.ofNat newHead))
-                htag hfn1 hslotP1 htyP hov hcr (by rw [encodeInt_length]; decide) $$ Hp2 Hh2 HsCh
+                htag hov hcr (by rw [encodeInt_length]; decide) hloadP1Pt $$ Hp2 Hh2 HsCh
               iintro Hp2' Hh2' HsCh'; isplitr; · ipureintro; rfl
               · ihave HptCh' : PointsTo am Eeff (rbCountPtr aid tRB []) tSize (Qp.half 1)
                     (.specified (.int tULong (Int.ofNat (x :: rest).length))) $$ [HsCh']
@@ -3244,42 +2700,34 @@ theorem rb_pop_spec (hprog : G.prog = ringBufProg)
             dsimp only [finish]
             iapply wp_resume_stmt_next
             iintro !>
+            iapply wp_transfer_block a1 1 ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[1] hfn1 rfl rfl
+            iintro !>
+            iapply wp_stmt_ret_some a1 1 _ ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[1] hfn1 rfl rfl
+            iintro !>
             ihave HsHeadNew' : Slice aid 32 1 am Eeff (encodeInt tULong (Int.ofNat newHead)) $$ [Hh1 Hh2]
             · iapply rb_slice_merge_half; iframe Hh1 Hh2
             iapply rb_unpack_int aid am Eeff (rbCountPtr aid tRB []) tULong 40
               (Int.ofNat rest.length) (rb_loc_unique_count aid am Eeff htag) $$ HwptCnew
             iintro HsCountNew
-            ihave HptPfull : PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB 1
-                (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) $$ [Hp1 Hp2]
-            · iapply rb_local_ptr_merge_half aidP amP tRB _ (by simp) htag hszP' hszP (by decide)
-              iframe Hp1 Hp2
+            ihave HvarPfull : Var slP (.specified (.ptr (.obj aid (.single tRB []) 0))) $$ [HcloseP Hp1 Hp2]
+            · iapply HcloseP $$ Hp1 Hp2
             -- Block 1: return 1
-            iapply wp_transfer_block a1 1 ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[1] hfn1 rfl rfl
-            iintro !>
-            iapply wp_stmt_ret_some a1 1 _ ks ringBufProg_fn_rb_pop ringBufProg_fn_rb_pop.blocks[1] hfn1 rfl rfl
-            iintro !>
-            simp only [tInt_eq]
             iapply wp_term_val
             iintro !>
             dsimp only [finish]
-            rw [show Val.loaded (.specified (.int tInt 1)) = Val.ofInt tInt 1 from rfl]
             iapply wp_resume_stmt_ret
             iintro !>
-            iapply wp_transfer_pop_empty ⟨some 2, [⟨5, []⟩], [(7, aidO), (6, aidP)]⟩ 5 [] (.ret (.ofInt tInt 1)) ks
-              ringBufProg_fn_rb_pop [] hfn0 rfl rfl (by simp [C11.Activation.scopePath, C11.commonPrefixLen])
+            rw [show Val.loaded (.specified (.int { signedness := .signed, rank := .int } 1)) = Val.ofInt tInt 1 from rfl]
+            iapply wp_transfer_pop_empty a1 5 [] (.ret (.ofInt tInt 1)) ks
+              ringBufProg_fn_rb_pop [] hfn1 rfl rfl (by simp [a1, C11.Activation.scopePath, C11.commonPrefixLen])
             iintro !>
-            ihave HfbO : FullBlock aidO amO (.declared pUInt) $$ [HptO]
-            · iapply rb_ptr_pt_to_fullBlock aidO amO tUInt32 (C11.initialDeclaredPtr aidOut tUInt32) hszO' hszPU $$ HptO
-            iapply wp_transfer_ret_param a0 7 aidO [(6, aidP)] (.ofInt tInt 1) ks
-              ringBufProg_fn_rb_pop pUInt amO (.declared pUInt) (by omega) hfn0 rfl rfl $$ HsaO HfbO
+            iapply wp_transfer_ret_var a0 slO [(6, slP.aid)] (.ofInt tInt 1) ks
+              ringBufProg_fn_rb_pop _ hfn0 rfl (by simp [a0, hdO]) $$ HvarO
             iintro !>
-            ihave HfbP : FullBlock aidP amP (.declared pRB) $$ [HptPfull]
-            · iapply rb_ptr_pt_to_fullBlock aidP amP tRB _ hszP' hszP $$ HptPfull
-            iapply wp_transfer_ret_param ⟨some 2, [], [(6, aidP)]⟩ 6 aidP [] (.ofInt tInt 1) ks
-              ringBufProg_fn_rb_pop pRB amP (.declared pRB) (by omega) hfn0 rfl rfl $$ HsaP HfbP
+            iapply wp_transfer_ret_var ⟨some 2, [], [(6, slP.aid)]⟩ slP [] (.ofInt tInt 1) ks
+              ringBufProg_fn_rb_pop _ hfn0 rfl (by simp [hdP]) $$ HvarPfull
             iintro !>
-            iapply wp_transfer_ret_done _ _ ks rfl rfl
-            iintro !>
+            c11_cfg
             dsimp only [finish]
             iapply Hcont $$ [Hdata' HsHeadNew' HsCountNew] [HwptOutNew]
             · iexists aid, am, Eeff, tRB, [], 0, arr, newHead
@@ -3311,76 +2759,8 @@ theorem rb_size_writable_spec (hprog : G.prog = ringBufProg)
       WP (finish (.ofInt tULong (Int.ofNat elems.length)) ks) @ Stuckness.NotStuck; ⊤ {{ Φ }}) -∗
     WP (ExecExpr.bindParams 3 [(8, pRB, .ofPtr p)] [] ringBufProg_fn_rb_size.entry ks
         ringBufProg_fn_rb_size.constParams)
-      @ Stuckness.NotStuck; ⊤ {{ Φ }} := by
-  have htag : G.prog.tagEnv = rbTagEnv := by rw [hprog]; rfl
-  have hszP : sizeof G.prog.tagEnv pRB = 8 := by rw [htag]; decide
-  have hbig : 8 < 2 ^ 64 := by decide
-  have hcap : RB_CAPACITY = 8 := rfl
-  have hencP : C11.encodeObj G.prog.tagEnv pRB (.specified (.ptr p)) = some (C11.encodePtr p) :=
-    Examples.Basic.encodeObj_ptr_ok G.prog.tagEnv tRB p
-  have hlenP : (C11.encodePtr p).length = 8 := C11.encodePtr_length p
-  iintro Hrb Hcont
-  unfold WritableRingBuf RingBufRep
-  icases Hrb with ⟨%aid, %am, %Eeff, %root, %basePath, %baseOff, %arr, %head,
-    %⟨hp, hov, hhead, hlen, harr, hfifo⟩, Hdata, HsHead, HsCount⟩
-  have hroot := hov.2.1; have hbp := hov.2.2.1; have hbo := hov.2.2.2.1
-  subst hroot hbp hbo hp
-  have hcr : inRange tULong (Int.ofNat elems.length) = true := inRange_ulong_of_lt elems.length (by omega)
-  iapply wp_bindParams_cons 3 8 pRB (.ofPtr (PtrVal.obj aid (.single tRB []) 0))
-    (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) [] []
-    ringBufProg_fn_rb_size.entry ks ringBufProg_fn_rb_size.constParams
-    (C11.encodePtr (PtrVal.obj aid (.single tRB []) 0)) rfl (by omega) hencP (by omega)
-  iintro !> %aidP %amP %⟨hdurP, horigP, hszP', hroP⟩ #HiP HlP HsP
-  iapply wp_bindParams_nil_any 3 [(8, aidP)] ringBufProg_fn_rb_size.entry ks
-    ringBufProg_fn_rb_size.constParams
-  iintro !>
-  let a0 : Activation := ⟨some 3, [], [(8, aidP)]⟩
-  let a1 : Activation := ⟨some 3, [⟨7, []⟩], [(8, aidP)]⟩
-  have hfn0 : a0.fn.bind (C11.lookupFunById G.prog) = some ringBufProg_fn_rb_size := by rw [hprog]; rfl
-  have hfn1 : a1.fn.bind (C11.lookupFunById G.prog) = some ringBufProg_fn_rb_size := by rw [hprog]; rfl
-  have hentry : ringBufProg_fn_rb_size.entry = 1 := rfl
-  rw [hentry]
-  iapply wp_transfer_enter a0 1 7 ringBufProg_fn_rb_size ringBufProg_fn_rb_size.blocks[1]
-    { id := 7, decls := [] } ks hfn0 rfl rfl rfl rfl
-  iintro !>
-  iapply wp_enterScope_nil
-  iintro !>
-  iapply wp_transfer_block a1 1 ks ringBufProg_fn_rb_size ringBufProg_fn_rb_size.blocks[1] hfn1 rfl rfl
-  iintro !>
-  iapply wp_stmt_ret_some a1 1 _ ks ringBufProg_fn_rb_size ringBufProg_fn_rb_size.blocks[1] hfn1 rfl rfl
-  iintro !>
-  simp only [tULong_eq, qNone_eq]
-  ihave HptP : PointsTo amP (.declared pRB) (C11.initialDeclaredPtr aidP pRB) pRB 1
-      (.specified (.ptr (PtrVal.obj aid (.single tRB []) 0))) $$ [HsP]
-  · iapply rb_ptr_slice_to_pt aidP amP tRB _ 1 htag hszP' hszP $$ HsP
-  iapply wp_expr_ro a1 _ (Frame.stmt a1 .ret :: ks)
-  iapply wpΔ_load_rb_count_ro_sep a1 ringBufProg_fn_rb_size 8 aidP amP 1 aid am Eeff 1
-    (Int.ofNat elems.length) 32 1 (encodeInt tULong (Int.ofNat head))
-    htag hfn1 rfl rfl hov hcr (by rw [encodeInt_length]; decide) $$ HptP HsHead HsCount
-  iintro HptP' HsHead' HsCount'
-  dsimp only [finish]
-  iapply wp_resume_stmt_ret
-  iintro !>
-  iapply wp_transfer_pop_empty a1 7 [] (.ret (.ofInt tULong (Int.ofNat elems.length))) ks
-    ringBufProg_fn_rb_size [] hfn1 rfl rfl (by simp [a1, C11.Activation.scopePath, C11.commonPrefixLen])
-  iintro !>
-  ihave HsaP : stackAlloc (GF := GF) (C11.initialDeclaredPtr aidP pRB) pRB $$ [HlP]
-  · unfold stackAlloc; iexists aidP, amP; isplitr; · ipureintro; exact ⟨rfl, hdurP, horigP, hroP⟩
-    · iframe HiP HlP
-  ihave HfbP : FullBlock aidP amP (.declared pRB) $$ [HptP']
-  · iapply rb_ptr_pt_to_fullBlock aidP amP tRB _ hszP' hszP $$ HptP'
-  iapply wp_transfer_ret_param a0 8 aidP [] (.ofInt tULong (Int.ofNat elems.length)) ks
-    ringBufProg_fn_rb_size pRB amP (.declared pRB) (by omega) hfn0 rfl rfl $$ HsaP HfbP
-  iintro !>
-  iapply wp_transfer_ret_done _ _ ks rfl rfl
-  iintro !>
-  dsimp only [finish]
-  iapply Hcont
-  · ipureintro; exact hlen
-  · iexists aid, am, Eeff, tRB, [], 0, arr, head
-    isplitr [Hdata HsHead' HsCount']
-    · ipureintro; exact ⟨rfl, hov, hhead, hlen, harr, hfifo⟩
-    · iframe Hdata HsHead' HsCount'
+      @ Stuckness.NotStuck; ⊤ {{ Φ }} :=
+  rb_size_rep_spec hprog true p 1 elems ks
 
 -- =========================================================================
 -- Section 5: Direct Iris-Free Adequacy Theorems for All 4 Functions
@@ -3502,7 +2882,7 @@ private theorem rb_extract_data_slices
   | zero =>
     intro _ _ _
     exact ⟨h0, acc0, eff0, fun _ _ => ⟨rfl, rfl, rfl⟩, by
-      simp only [RBDataSlicesFrom]; iintro H; isplitr [H]; · itrivial
+      simp only [ArraySliceFrom]; iintro H; isplitr [H]; · itrivial
       · iexact H⟩
   | succ k ih =>
     intro hreads haccs heffs
@@ -3570,7 +2950,7 @@ private theorem rb_extract_data_slices
     · have hex := rb_extract_slice_from_maps (GF := GF) h0 info life acc0 eff0 aid (start * 4) am Eeff
         (encodeInt tUInt (arr start)) hinfo hr0 ha0 he0
       simp only [hlen] at hex
-      simp only [RBDataSlicesFrom, Nat.zero_add]
+      simp only [ArraySliceFrom, Nat.zero_add]
       iintro H
       icases hex $$ H with ⟨Hs0, Hrem1⟩
       icases hstep $$ Hrem1 with ⟨Hrest, Hrem2⟩
@@ -3605,7 +2985,7 @@ private theorem rb_extract_data_raw
   | zero =>
     intro _ _ _ _
     exact ⟨h0, acc0, eff0, fun _ _ => ⟨rfl, rfl, rfl⟩, by
-      simp only [RBDataRawFrom]; iintro H; isplitr [H]; · itrivial
+      simp only [ArrayRawFrom]; iintro H; isplitr [H]; · itrivial
       · iexact H⟩
   | succ k ih =>
     intro hle hdatas haccs heffs
@@ -3677,7 +3057,7 @@ private theorem rb_extract_data_raw
       have hroot := hov.2.1; have hbp := hov.2.2.1; have hbo := hov.2.2.2.1
       have hro := hov.2.2.2.2.2.2 rfl
       have hvta := rb_vta_data true aid am Eeff tRB [] 0 start (by omega) htag hov
-      simp only [RBDataRawFrom]
+      simp only [ArrayRawFrom]
       iintro H
       icases hex $$ H with ⟨Hs0, Hrem1⟩
       icases hstep $$ Hrem1 with ⟨Hrest, Hrem2⟩
@@ -3722,6 +3102,7 @@ private theorem rb_extract_WritableRingBuf {writable : Bool}
       (initialMemMaps (GF := GF) m.heap m.info m.life
           (C11.IrisLogic.expandAccess m) (C11.IrisLogic.expandEffective m) ⊢
         RingBufRep writable p 1 elems ∗ initialMemMaps h' m.info m.life acc' eff') := by
+  have _ := hprog
   obtain ⟨aid, am, Eeff, arr, head, hp, hov, hhead, hlen, harr, hfifo,
     hinfo, hlife, heff, hdata, hhd, hct⟩ := hrb
   have hsz48 : am.size = 48 := hov.2.2.2.2.1
@@ -3988,11 +3369,11 @@ private theorem rb_stateInterp_data_to_state
   intro start n
   induction n generalizing start with
   | zero =>
-    simp only [RBDataSlicesFrom]
+    simp only [ArraySliceFrom]
     iintro Hσ _; isplitl [Hσ]; · iexact Hσ
     · ipureintro; intro k h1 h2; omega
   | succ k ih =>
-    simp only [RBDataSlicesFrom, Nat.zero_add]
+    simp only [ArraySliceFrom, Nat.zero_add]
     iintro Hσ ⟨Hs0, Hrest⟩
     have hlen : (encodeInt tUInt (arr start)).length = 4 := encodeInt_length tUInt _
     icases rb_lookup_slice_keep (by rw [hlen]; omega) $$ Hσ Hs0 with ⟨Hσ', %⟨_, _, _, _, hr0⟩⟩
@@ -4088,6 +3469,7 @@ theorem rb_init_adequate (cfg : Config) (σ0 : State) (p : PtrVal)
     (hraw : RawRingBufState σ0.mem p) :
     adequate Stuckness.NotStuck (callFn "rb_init" [.ofPtr p]) σ0
       (fun v σf => v = .unit ∧ RingBufState σf.mem p []) := by
+  have _ := hcfg
   apply c11_strong_adequacy_state_C11S σ0 (by rw [hprog]; exact hwf)
   intro G hp _
   have hp' : G.prog = ringBufProg := by rw [hp, hprog]
@@ -4102,15 +3484,13 @@ theorem rb_init_adequate (cfg : Config) (σ0 : State) (p : PtrVal)
     iintro !>
     have hps : ((ringBufProg_fn_rb_init.params.zip [Val.ofPtr p]).map
         fun ((did, ty), v) => (did, ty, v)) = [(1, pRB, Val.ofPtr p)] := by
-      simp [ringBufProg_fn_rb_init, pRB, tRB, qNone, Examples.Basic.qNone]
+      simp [ringBufProg_fn_rb_init, pRB, tRB, qNone, Examples.Common.qNone]
     rw [hps]
     iapply rb_init_spec hp' p [Frame.call Activation.empty] $$ Hrb
     iintro Hrb'
     dsimp only [finish]
-    iapply wp_resume_call
-    iintro !>
-    dsimp only [finish]
-    iapply wp_val
+    c11_cfg
+    c11_val
     isplitr
     · ipureintro; rfl
     · iexact Hrb'
@@ -4132,6 +3512,7 @@ theorem rb_size_adequate (cfg : Config) (σ0 : State) (p : PtrVal) (elems : List
         v = .ofInt tULong (Int.ofNat elems.length) ∧
         elems.length ≤ RB_CAPACITY ∧
         ReadRingBufState σf.mem p elems) := by
+  have _ := hcfg
   apply c11_strong_adequacy_state_C11S σ0 (by rw [hprog]; exact hwf)
   intro G hp _
   have hp' : G.prog = ringBufProg := by rw [hp, hprog]
@@ -4147,15 +3528,13 @@ theorem rb_size_adequate (cfg : Config) (σ0 : State) (p : PtrVal) (elems : List
     iintro !>
     have hps : ((ringBufProg_fn_rb_size.params.zip [Val.ofPtr p]).map
         fun ((did, ty), v) => (did, ty, v)) = [(8, pRB, Val.ofPtr p)] := by
-      simp [ringBufProg_fn_rb_size, pRB, tRB, qNone, Examples.Basic.qNone]
+      simp [ringBufProg_fn_rb_size, pRB, tRB, qNone, Examples.Common.qNone]
     rw [hps]
     iapply rb_size_spec hp' p 1 elems [Frame.call Activation.empty] $$ Hrb
     iintro %hlen Hrb'
     dsimp only [finish]
-    iapply wp_resume_call
-    iintro !>
-    dsimp only [finish]
-    iapply wp_val
+    c11_cfg
+    c11_val
     isplitr
     · ipureintro; exact ⟨rfl, hlen⟩
     · iexact Hrb'
@@ -4180,6 +3559,7 @@ theorem rb_push_adequate (cfg : Config) (σ0 : State) (p : PtrVal) (elems : List
           v = .ofInt tInt 0 ∧ RingBufState σf.mem p elems
         else
           v = .ofInt tInt 1 ∧ RingBufState σf.mem p (elems ++ [val])) := by
+  have _ := hcfg
   apply c11_strong_adequacy_state_C11S σ0 (by rw [hprog]; exact hwf)
   intro G hp _
   have hp' : G.prog = ringBufProg := by rw [hp, hprog]
@@ -4198,25 +3578,21 @@ theorem rb_push_adequate (cfg : Config) (σ0 : State) (p : PtrVal) (elems : List
     iintro !>
     have hps : ((ringBufProg_fn_rb_push.params.zip [Val.ofPtr p, Val.ofInt tUInt val]).map
         fun ((did, ty), v) => (did, ty, v)) = [(3, pRB, Val.ofPtr p), (4, tUInt32, Val.ofInt tUInt val)] := by
-      simp [ringBufProg_fn_rb_push, pRB, tRB, tUInt32, tUInt, qNone, Examples.Basic.qNone]
+      simp [ringBufProg_fn_rb_push, pRB, tRB, tUInt32, tUInt, qNone, Examples.Common.qNone]
     rw [hps]
     iapply rb_push_spec hp' p elems val [Frame.call Activation.empty] hval $$ Hrb
     by_cases hfull : elems.length = RB_CAPACITY <;> simp only [hfull, ↓reduceIte]
     · iintro Hrb'
       dsimp only [finish]
-      iapply wp_resume_call
-      iintro !>
-      dsimp only [finish]
-      iapply wp_val
+      c11_cfg
+      c11_val
       isplitr
       · ipureintro; rfl
       · iexact Hrb'
     · iintro Hrb'
       dsimp only [finish]
-      iapply wp_resume_call
-      iintro !>
-      dsimp only [finish]
-      iapply wp_val
+      c11_cfg
+      c11_val
       isplitr
       · ipureintro; rfl
       · iexact Hrb'
@@ -4255,6 +3631,7 @@ theorem rb_pop_adequate (cfg : Config) (σ0 : State) (p pOut : PtrVal)
         | x :: rest =>
           v = .ofInt tInt 1 ∧ RingBufState σf.mem p rest ∧
             UIntSlotState σf.mem pOut (.specified (.int tUInt x)) EOut) := by
+  have _ := hcfg
   apply c11_strong_adequacy_state_C11S σ0 (by rw [hprog]; exact hwf)
   intro G hp _
   have hp' : G.prog = ringBufProg := by rw [hp, hprog]
@@ -4281,27 +3658,23 @@ theorem rb_pop_adequate (cfg : Config) (σ0 : State) (p pOut : PtrVal)
     iintro !>
     have hps : ((ringBufProg_fn_rb_pop.params.zip [Val.ofPtr p, Val.ofPtr pOut]).map
         fun ((did, ty), v) => (did, ty, v)) = [(6, pRB, Val.ofPtr p), (7, pUInt, Val.ofPtr pOut)] := by
-      simp [ringBufProg_fn_rb_pop, pRB, pUInt, tRB, tUInt32, tUInt, qNone, Examples.Basic.qNone]
+      simp [ringBufProg_fn_rb_pop, pRB, pUInt, tRB, tUInt32, tUInt, qNone, Examples.Common.qNone]
     rw [hps]
     iapply rb_pop_spec hp' p pOut elems vOut [Frame.call Activation.empty] $$ Hrb Hout
     cases elems with
     | nil =>
       iintro Hrb' Hout'
       dsimp only [finish]
-      iapply wp_resume_call
-      iintro !>
-      dsimp only [finish]
-      iapply wp_val
+      c11_cfg
+      c11_val
       isplitr
       · ipureintro; rfl
       · iframe Hrb' Hout'
     | cons x rest =>
       iintro Hrb' Hout'
       dsimp only [finish]
-      iapply wp_resume_call
-      iintro !>
-      dsimp only [finish]
-      iapply wp_val
+      c11_cfg
+      c11_val
       isplitr
       · ipureintro; rfl
       · iframe Hrb' Hout'
@@ -5004,7 +4377,7 @@ theorem rb_push_buggy_not_adequate (cfg : Config) :
     simp [C11.storeObj, hreq7_1, amRB, hnc, pD8, rbDataElemPtr, hdom, bind, Except.bind]
   -- Parameter/local `storeObj` facts
   have hstP : C11.storeObj te cfg.strictAliasing m4u pP pRB (.specified (.ptr pRB0)) true = .ok m4 := by
-    have hEnc := Examples.Basic.encodeObj_ptr_ok te tRB pRB0
+    have hEnc := Examples.Common.encodeObj_ptr_ok te tRB pRB0
     have hRes : C11.resolveDomain te (.single pRB []) = some ⟨0, pRB, 8, 1⟩ := by rw [hte]; decide
     have hCW : C11.checkEffectiveWrite te cfg.strictAliasing m4u (.stack 2) amP
         (C11.accessPathOf (.single pRB []) 0) 0 pRB = .ok (.declared pRB) := by
@@ -5170,7 +4543,7 @@ theorem rb_push_buggy_not_adequate (cfg : Config) :
     · simp [callFn, C11.Frontend.Macros.packArgsTuple, C11.stepList, C11.stepsTagged,
         C11.stepResumeExpr, C11.flattenTupleN, C11.launchCall,
         C11.valAsPtr?, Val.ofPtr, C11.sigMatches,
-        C11.lookupFunByName, C11.lookupFunByName.go, σ3, P0, ringBufBuggyProg,
+        C11.lookupFunByName, C11.lookupFunByName.go, σ3, P0, ringBufBuggyProg, ringBufBuggyProg_fn_rb_push_buggy,
         tULong_eq, tUInt_eq, tInt_eq, qNone_eq, kPush]
     apply nsteps_ex_cons
       (e' := .bindParams 0 [(2, tUInt32, .ofInt tUInt 9)] [(1, .stack 2)] 6 [kPush] [])
@@ -5183,7 +4556,7 @@ theorem rb_push_buggy_not_adequate (cfg : Config) :
     apply nsteps_ex_cons (e' := .transfer aB0 (.block 6) [kPush]) (σ' := σ5)
     · simp [C11.stepList, C11.stepsTagged, aB0]
     apply nsteps_ex_cons (e' := .enterScope aB0 1 [(3, tSize)] [] (.block 6) [kPush] []) (σ' := σ5)
-    · simp [C11.stepList, C11.stepsTagged, aB0, σ5, P0, ringBufBuggyProg,
+    · simp [C11.stepList, C11.stepsTagged, aB0, σ5, P0, ringBufBuggyProg, ringBufBuggyProg_fn_rb_push_buggy,
         Activation.scopePath, C11.commonPrefixLen, C11.lookupFunById, C11.lookupScopeDef,
         tULong_eq, tUInt_eq, tInt_eq, qNone_eq]
     apply nsteps_ex_cons (e' := .enterScope aB0 1 [] [(3, .stack 4)] (.block 6) [kPush] []) (σ' := σ6)
@@ -5196,12 +4569,12 @@ theorem rb_push_buggy_not_adequate (cfg : Config) :
   have h5 : ∃ n5, Language.NSteps n5 ([ExecExpr.transfer aB1 (.block 6) [kPush]], σ6)
       ([] : List Unit) ([ExecExpr.transfer aB1 (.block 4) [kPush]], σ6) := by
     apply nsteps_ex_cons (e' := .stmt aB1 6 [kPush]) (σ' := σ6)
-    · simp [C11.stepList, C11.stepsTagged, aB1, σ6, P0, ringBufBuggyProg,
+    · simp [C11.stepList, C11.stepsTagged, aB1, σ6, P0, ringBufBuggyProg, ringBufBuggyProg_fn_rb_push_buggy,
         Activation.scopePath, C11.commonPrefixLen, C11.lookupFunById]
     apply nsteps_ex_cons
       (e' := .expr aB1 (.binOp .eq tULong (.load tSize (.memberShift (.load pRB (.localAddr 1)) "ring_buffer" "count")) (.convInt tULong (.val (.ofInt tInt 8)))) [.stmt aB1 (.branch 5 4), kPush])
       (σ' := σ6)
-    · simp [C11.stepList, C11.stepsTagged, aB1, σ6, P0, ringBufBuggyProg, C11.lookupFunById,
+    · simp [C11.stepList, C11.stepsTagged, aB1, σ6, P0, ringBufBuggyProg, ringBufBuggyProg_fn_rb_push_buggy, C11.lookupFunById,
         Val.ofInt, tULong_eq, tUInt_eq, tInt_eq, qNone_eq]
     let ks6 := [Frame.expr aB1 (.binOpJoin .eq tULong), Frame.stmt aB1 (.branch 5 4), kPush]
     apply nsteps_ex_cons
@@ -5228,7 +4601,7 @@ theorem rb_push_buggy_not_adequate (cfg : Config) :
     · rfl
     · intro _ h; cases h
     apply nsteps_ex_unseq_l_pure
-    · simp [C11.stepsTagged, aB1, σ6, P0, ringBufBuggyProg, C11.lookupFunById,
+    · simp [C11.stepsTagged, aB1, σ6, P0, ringBufBuggyProg, ringBufBuggyProg_fn_rb_push_buggy, C11.lookupFunById,
         C11.lookupSlot, C11.lookupSlotInScopes, C11.lookupDeclType,
         C11.initialDeclaredPtr, finish]; rfl
     · rfl
@@ -5301,14 +4674,14 @@ theorem rb_push_buggy_not_adequate (cfg : Config) :
   have h6 : ∃ n6, Language.NSteps n6 ([ExecExpr.transfer aB1 (.block 4) [kPush]], σ6)
       ([] : List Unit) ([ExecExpr.transfer aB1 (.block 3) [kPush]], σ7) := by
     apply nsteps_ex_cons (e' := .stmt aB1 4 [kPush]) (σ' := σ6)
-    · simp [C11.stepList, C11.stepsTagged, aB1, σ6, P0, ringBufBuggyProg,
+    · simp [C11.stepList, C11.stepsTagged, aB1, σ6, P0, ringBufBuggyProg, ringBufBuggyProg_fn_rb_push_buggy,
         Activation.scopePath, C11.commonPrefixLen, C11.lookupFunById]
     let eR := ExecExpr.expr aB1 (.load tSize (.memberShift (.load pRB (.localAddr 1)) "ring_buffer" "count")) []
     let ks4 := [Frame.expr aB1 (.binOpJoin .add tULong), Frame.stmt aB1 (.initDecl 3 3), kPush]
     apply nsteps_ex_cons
       (e' := .expr aB1 (.binOp .add tULong (.load tSize (.memberShift (.load pRB (.localAddr 1)) "ring_buffer" "head")) (.load tSize (.memberShift (.load pRB (.localAddr 1)) "ring_buffer" "count"))) [.stmt aB1 (.initDecl 3 3), kPush])
       (σ' := σ6)
-    · simp [C11.stepList, C11.stepsTagged, aB1, σ6, P0, ringBufBuggyProg, C11.lookupFunById,
+    · simp [C11.stepList, C11.stepsTagged, aB1, σ6, P0, ringBufBuggyProg, ringBufBuggyProg_fn_rb_push_buggy, C11.lookupFunById,
         tULong_eq, tUInt_eq, tInt_eq, qNone_eq]
     apply nsteps_ex_cons
       (e' := .unseq (.expr aB1 (.load tSize (.memberShift (.load pRB (.localAddr 1)) "ring_buffer" "head")) [])
@@ -5335,7 +4708,7 @@ theorem rb_push_buggy_not_adequate (cfg : Config) :
     · rfl
     · intro _ h; cases h
     apply nsteps_ex_unseq_l_pure
-    · simp [C11.stepsTagged, aB1, σ6, P0, ringBufBuggyProg, C11.lookupFunById,
+    · simp [C11.stepsTagged, aB1, σ6, P0, ringBufBuggyProg, ringBufBuggyProg_fn_rb_push_buggy, C11.lookupFunById,
         C11.lookupSlot, C11.lookupSlotInScopes, C11.lookupDeclType,
         C11.initialDeclaredPtr, finish]; rfl
     · rfl
@@ -5396,7 +4769,7 @@ theorem rb_push_buggy_not_adequate (cfg : Config) :
     · rfl
     · intro _ h; cases h
     apply nsteps_ex_unseq_r_pure
-    · simp [C11.stepsTagged, aB1, σ6, P0, ringBufBuggyProg, C11.lookupFunById,
+    · simp [C11.stepsTagged, aB1, σ6, P0, ringBufBuggyProg, ringBufBuggyProg_fn_rb_push_buggy, C11.lookupFunById,
         C11.lookupSlot, C11.lookupSlotInScopes, C11.lookupDeclType,
         C11.initialDeclaredPtr, finish]; rfl
     · rfl
@@ -5456,14 +4829,14 @@ theorem rb_push_buggy_not_adequate (cfg : Config) :
   have h7 : ∃ n7, Language.NSteps n7 ([ExecExpr.transfer aB1 (.block 3) [kPush]], σ7)
       ([] : List Unit) ([ExecExpr.fault .outOfBounds], σ7) := by
     apply nsteps_ex_cons (e' := .stmt aB1 3 [kPush]) (σ' := σ7)
-    · simp [C11.stepList, C11.stepsTagged, aB1, σ7, P0, ringBufBuggyProg,
+    · simp [C11.stepList, C11.stepsTagged, aB1, σ7, P0, ringBufBuggyProg, ringBufBuggyProg_fn_rb_push_buggy,
         Activation.scopePath, C11.commonPrefixLen, C11.lookupFunById]
     let eV := ExecExpr.expr aB1 (.load tUInt32 (.localAddr 2)) []
     let ks3 := [Frame.stmt aB1 (.next 2), kPush]
     apply nsteps_ex_cons
       (e' := .expr aB1 (.store tUInt32 (.arrayShift (.arrayDecay (.memberShift (.load pRB (.localAddr 1)) "ring_buffer" "data")) (.load tSize (.localAddr 3))) (.load tUInt32 (.localAddr 2))) ks3)
       (σ' := σ7)
-    · simp [C11.stepList, C11.stepsTagged, aB1, σ7, P0, ringBufBuggyProg, C11.lookupFunById,
+    · simp [C11.stepList, C11.stepsTagged, aB1, σ7, P0, ringBufBuggyProg, ringBufBuggyProg_fn_rb_push_buggy, C11.lookupFunById,
         tULong_eq, tUInt_eq, tInt_eq, qNone_eq, ks3]
     apply nsteps_ex_cons
       (e' := .unseq

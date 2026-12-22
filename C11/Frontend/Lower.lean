@@ -326,132 +326,157 @@ def setBlockScopes (st : CfgState) (bid : BlockId) (scopePath : List ScopeId) : 
   | none => st
   | some b => setBlock st bid { b with scopes := scopePath }
 
-def lowerStmtToCfg (te : TagEnv) (globalNames funNames : List String)
-    (scopePath : List ScopeId) (visible : List DeclId)
-    (breakTgt contTgt : Option BlockId) (nextBlock : BlockId)
-    (st : CfgState) : RawStmt → Except Diagnostic (BlockId × CfgState)
-  | .skip => .ok (nextBlock, st)
-  | .span _ s => lowerStmtToCfg te globalNames funNames scopePath visible breakTgt contTgt nextBlock st s
-  | .expr e => do
-    let e' ← lowerExpr te globalNames funNames visible e
-    let bid := st.blocks.length
-    let blk : Block := { scopes := scopePath, instr := .eval e' nextBlock }
-    .ok (bid, { st with blocks := st.blocks ++ [blk] })
-  | .decl did _ ty init? isConst => do
-    checkObjectType te ty
-    if st.decls.contains did then
-      .error (.mkErr "E_DUP_DECL" s!"duplicate local DeclId {did}")
-    let sid :=
-      match scopePath.getLast? with
-      | some s => s
-      | none   => 0
-    let st1 : CfgState := { st with
-      scopes := addScopeDecl (ensureScope st.scopes sid) sid did ty isConst
-      decls  := did :: st.decls }
-    match init? with
-    | none => .ok (nextBlock, st1)
-    | some ie => do
-      let ie' ← lowerExpr te globalNames funNames (did :: visible) ie
-      let bid := st1.blocks.length
-      let blk : Block := { scopes := scopePath, instr := .init did ie' nextBlock }
-      .ok (bid, { st1 with blocks := st1.blocks ++ [blk] })
-  | .returnStmt val? => do
-    let v' ← match val? with
-      | none => .ok none
-      | some e => do .ok (some (← lowerExpr te globalNames funNames visible e))
-    let bid := st.blocks.length
-    let blk : Block := { scopes := scopePath, instr := .ret v' }
-    .ok (bid, { st with blocks := st.blocks ++ [blk] })
-  | .breakStmt =>
-    match breakTgt with
-    | some tgt => .ok (tgt, st)
-    | none => .error (.mkErr "E_BAD_BREAK" "`break` outside loop")
-  | .continueStmt =>
-    match contTgt with
-    | some tgt => .ok (tgt, st)
-    | none => .error (.mkErr "E_BAD_CONTINUE" "`continue` outside loop")
-  | .gotoStmt lbl =>
-    match findLabel st.labels lbl with
-    | some tgt => .ok (tgt, st)
-    | none => .error (.mkErr "E_UNKNOWN_LABEL" s!"unknown goto label '{lbl}'")
-  | .labelStmt lbl body => do
-    let some lbid := findLabel st.labels lbl
-      | .error (.mkErr "E_UNKNOWN_LABEL" s!"internal: unallocated label '{lbl}'")
-    let (bodyEntry, st1) ← lowerStmtToCfg te globalNames funNames scopePath visible breakTgt contTgt nextBlock st body
-    let st2 := setBlock st1 lbid { scopes := scopePath, instr := .jump bodyEntry }
-    .ok (lbid, st2)
-  | .block sid ss => do
-    if scopePath.contains sid then
-      .error (.mkErr "E_DUP_SCOPE" s!"duplicate enclosing ScopeId {sid}")
-    let st0 : CfgState := { st with scopes := ensureScope st.scopes sid }
-    let innerPath := scopePath ++ [sid]
-    lowerStmtSeq te globalNames funNames innerPath visible breakTgt contTgt nextBlock st0 ss
-  | .ifStmt cond t e? => do
-    let c' ← lowerExpr te globalNames funNames visible cond
-    let (tEntry, st1) ← lowerStmtToCfg te globalNames funNames scopePath visible breakTgt contTgt nextBlock st t
-    let (fEntry, st2) ← match e? with
-      | none => .ok (nextBlock, st1)
-      | some e => lowerStmtToCfg te globalNames funNames scopePath visible breakTgt contTgt nextBlock st1 e
-    let bid := st2.blocks.length
-    let blk : Block := { scopes := scopePath, instr := .branch c' tEntry fEntry }
-    .ok (bid, { st2 with blocks := st2.blocks ++ [blk] })
-  | .whileStmt cond body => do
-    let c' ← lowerExpr te globalNames funNames visible cond
-    let (hdrId, st1) := allocPlaceholder st scopePath
-    let (bodyEntry, st2) ← lowerStmtToCfg te globalNames funNames scopePath visible (some nextBlock) (some hdrId) hdrId st1 body
-    let st3 := setBlock st2 hdrId { scopes := scopePath, instr := .branch c' bodyEntry nextBlock }
-    .ok (hdrId, st3)
-  | .forStmt init? cond? step? body => do
-    -- Allocate a fresh non-colliding loop scope so C11 `for (int i = ...; ...)` is scoped to the loop.
-    let loopSid := st.nextSid
-    let loopPath := scopePath ++ [loopSid]
-    let st0 : CfgState := { st with
-      scopes := ensureScope st.scopes loopSid
-      nextSid := loopSid + 1 }
-    let (hdrId, st1) := allocPlaceholder st0 loopPath
-    -- Lower `init?` FIRST inside `loopPath`, recording any declaration into `loopVisible`.
-    let (initEntry, loopVisible, st2) ← match init? with
-      | none => .ok (hdrId, visible, st1)
-      | some is =>
-        match asDecl? is with
-        | some (did, _nm, ty, initExpr?, isConst) => do
-          checkObjectType te ty
-          if st1.decls.contains did then
-            .error (.mkErr "E_DUP_DECL" s!"duplicate local DeclId {did}")
-          let stDecl : CfgState := { st1 with
-            scopes := addScopeDecl (ensureScope st1.scopes loopSid) loopSid did ty isConst
-            decls  := did :: st1.decls }
-          let vis' := did :: visible
-          match initExpr? with
-          | none => .ok (hdrId, vis', stDecl)
-          | some ie => do
-            let ie' ← lowerExpr te globalNames funNames vis' ie
-            let ibid := stDecl.blocks.length
-            let blk : Block := { scopes := loopPath, instr := .init did ie' hdrId }
-            .ok (ibid, vis', { stDecl with blocks := stDecl.blocks ++ [blk] })
-        | none => do
-          let (ie, stInit) ← lowerStmtToCfg te globalNames funNames loopPath visible breakTgt contTgt hdrId st1 is
-          .ok (ie, visible, stInit)
-    let (stepEntry, st3) ← match step? with
-      | none => .ok (hdrId, st2)
-      | some se => do
-        let se' ← lowerExpr te globalNames funNames loopVisible se
-        let sbid := st2.blocks.length
-        .ok (sbid, { st2 with blocks := st2.blocks ++ [{ scopes := loopPath, instr := .eval se' hdrId }] })
-    let (bodyEntry, st4) ← lowerStmtToCfg te globalNames funNames loopPath loopVisible (some nextBlock) (some stepEntry) stepEntry st3 body
-    let st5 ← match cond? with
-      | none => .ok (setBlock st4 hdrId { scopes := loopPath, instr := .jump bodyEntry })
-      | some ce => do
-        let ce' ← lowerExpr te globalNames funNames loopVisible ce
-        .ok (setBlock st4 hdrId { scopes := loopPath, instr := .branch ce' bodyEntry nextBlock })
-    .ok (initEntry, st5)
+def rawStmtFuel : RawStmt → Nat
+  | .block _ ss => 1 + rawStmtListFuel ss
+  | .ifStmt _ t none => 1 + rawStmtFuel t
+  | .ifStmt _ t (some e) => 1 + rawStmtFuel t + rawStmtFuel e
+  | .whileStmt _ b => 1 + rawStmtFuel b
+  | .forStmt none _ _ b => 1 + rawStmtFuel b
+  | .forStmt (some i) _ _ b => 1 + rawStmtFuel i + rawStmtFuel b
+  | .labelStmt _ b => 1 + rawStmtFuel b
+  | .span _ b => 1 + rawStmtFuel b
+  | _ => 1
 where
-  lowerStmtSeq (te : TagEnv) (globalNames funNames : List String)
-      (scopePath : List ScopeId) (visible : List DeclId)
-      (breakTgt contTgt : Option BlockId) (nextBlock : BlockId)
-      (st : CfgState) : List RawStmt → Except Diagnostic (BlockId × CfgState)
+  rawStmtListFuel : List RawStmt → Nat
+    | [] => 1
+    | s :: rest => 1 + rawStmtFuel s + rawStmtListFuel rest
+
+mutual
+def lowerStmtToCfgFuel (te : TagEnv) (globalNames funNames : List String)
+    (fuel : Nat) (scopePath : List ScopeId) (visible : List DeclId)
+    (breakTgt contTgt : Option BlockId) (nextBlock : BlockId)
+    (st : CfgState) (s : RawStmt) : Except Diagnostic (BlockId × CfgState) :=
+  match fuel with
+  | 0 => .error (.mkErr "E_INTERNAL_FUEL" "statement lowering fuel exhausted")
+  | fuel + 1 =>
+    match s with
+    | .skip => .ok (nextBlock, st)
+    | .span _ s' => lowerStmtToCfgFuel te globalNames funNames fuel scopePath visible breakTgt contTgt nextBlock st s'
+    | .expr e => do
+      let e' ← lowerExpr te globalNames funNames visible e
+      let bid := st.blocks.length
+      let blk : Block := { scopes := scopePath, instr := .eval e' nextBlock }
+      .ok (bid, { st with blocks := st.blocks ++ [blk] })
+    | .decl did _ ty init? isConst => do
+      checkObjectType te ty
+      if st.decls.contains did then
+        .error (.mkErr "E_DUP_DECL" s!"duplicate local DeclId {did}")
+      let sid :=
+        match scopePath.getLast? with
+        | some s => s
+        | none   => 0
+      let st1 : CfgState := { st with
+        scopes := addScopeDecl (ensureScope st.scopes sid) sid did ty isConst
+        decls  := did :: st.decls }
+      match init? with
+      | none => .ok (nextBlock, st1)
+      | some ie => do
+        let ie' ← lowerExpr te globalNames funNames (did :: visible) ie
+        let bid := st1.blocks.length
+        let blk : Block := { scopes := scopePath, instr := .init did ie' nextBlock }
+        .ok (bid, { st1 with blocks := st1.blocks ++ [blk] })
+    | .returnStmt val? => do
+      let v' ← match val? with
+        | none => .ok none
+        | some e => do .ok (some (← lowerExpr te globalNames funNames visible e))
+      let bid := st.blocks.length
+      let blk : Block := { scopes := scopePath, instr := .ret v' }
+      .ok (bid, { st with blocks := st.blocks ++ [blk] })
+    | .breakStmt =>
+      match breakTgt with
+      | some tgt => .ok (tgt, st)
+      | none => .error (.mkErr "E_BAD_BREAK" "`break` outside loop")
+    | .continueStmt =>
+      match contTgt with
+      | some tgt => .ok (tgt, st)
+      | none => .error (.mkErr "E_BAD_CONTINUE" "`continue` outside loop")
+    | .gotoStmt lbl =>
+      match findLabel st.labels lbl with
+      | some tgt => .ok (tgt, st)
+      | none => .error (.mkErr "E_UNKNOWN_LABEL" s!"unknown goto label '{lbl}'")
+    | .labelStmt lbl body => do
+      let some lbid := findLabel st.labels lbl
+        | .error (.mkErr "E_UNKNOWN_LABEL" s!"internal: unallocated label '{lbl}'")
+      let (bodyEntry, st1) ← lowerStmtToCfgFuel te globalNames funNames fuel scopePath visible breakTgt contTgt nextBlock st body
+      let st2 := setBlock st1 lbid { scopes := scopePath, instr := .jump bodyEntry }
+      .ok (lbid, st2)
+    | .block sid ss => do
+      if scopePath.contains sid then
+        .error (.mkErr "E_DUP_SCOPE" s!"duplicate enclosing ScopeId {sid}")
+      let st0 : CfgState := { st with scopes := ensureScope st.scopes sid }
+      let innerPath := scopePath ++ [sid]
+      lowerStmtSeqFuel te globalNames funNames fuel innerPath visible breakTgt contTgt nextBlock st0 ss
+    | .ifStmt cond t e? => do
+      let c' ← lowerExpr te globalNames funNames visible cond
+      let (tEntry, st1) ← lowerStmtToCfgFuel te globalNames funNames fuel scopePath visible breakTgt contTgt nextBlock st t
+      let (fEntry, st2) ← match e? with
+        | none => .ok (nextBlock, st1)
+        | some e => lowerStmtToCfgFuel te globalNames funNames fuel scopePath visible breakTgt contTgt nextBlock st1 e
+      let bid := st2.blocks.length
+      let blk : Block := { scopes := scopePath, instr := .branch c' tEntry fEntry }
+      .ok (bid, { st2 with blocks := st2.blocks ++ [blk] })
+    | .whileStmt cond body => do
+      let c' ← lowerExpr te globalNames funNames visible cond
+      let (hdrId, st1) := allocPlaceholder st scopePath
+      let (bodyEntry, st2) ← lowerStmtToCfgFuel te globalNames funNames fuel scopePath visible (some nextBlock) (some hdrId) hdrId st1 body
+      let st3 := setBlock st2 hdrId { scopes := scopePath, instr := .branch c' bodyEntry nextBlock }
+      .ok (hdrId, st3)
+    | .forStmt init? cond? step? body => do
+      -- Allocate a fresh non-colliding loop scope so C11 `for (int i = ...; ...)` is scoped to the loop.
+      let loopSid := st.nextSid
+      let loopPath := scopePath ++ [loopSid]
+      let st0 : CfgState := { st with
+        scopes := ensureScope st.scopes loopSid
+        nextSid := loopSid + 1 }
+      let (hdrId, st1) := allocPlaceholder st0 loopPath
+      -- Lower `init?` FIRST inside `loopPath`, recording any declaration into `loopVisible`.
+      let (initEntry, loopVisible, st2) ← match init? with
+        | none => .ok (hdrId, visible, st1)
+        | some is =>
+          match asDecl? is with
+          | some (did, _nm, ty, initExpr?, isConst) => do
+            checkObjectType te ty
+            if st1.decls.contains did then
+              .error (.mkErr "E_DUP_DECL" s!"duplicate local DeclId {did}")
+            let stDecl : CfgState := { st1 with
+              scopes := addScopeDecl (ensureScope st1.scopes loopSid) loopSid did ty isConst
+              decls  := did :: st1.decls }
+            let vis' := did :: visible
+            match initExpr? with
+            | none => .ok (hdrId, vis', stDecl)
+            | some ie => do
+              let ie' ← lowerExpr te globalNames funNames vis' ie
+              let ibid := stDecl.blocks.length
+              let blk : Block := { scopes := loopPath, instr := .init did ie' hdrId }
+              .ok (ibid, vis', { stDecl with blocks := stDecl.blocks ++ [blk] })
+          | none => do
+            let (ie, stInit) ← lowerStmtToCfgFuel te globalNames funNames fuel loopPath visible breakTgt contTgt hdrId st1 is
+            .ok (ie, visible, stInit)
+      let (stepEntry, st3) ← match step? with
+        | none => .ok (hdrId, st2)
+        | some se => do
+          let se' ← lowerExpr te globalNames funNames loopVisible se
+          let sbid := st2.blocks.length
+          .ok (sbid, { st2 with blocks := st2.blocks ++ [{ scopes := loopPath, instr := .eval se' hdrId }] })
+      let (bodyEntry, st4) ← lowerStmtToCfgFuel te globalNames funNames fuel loopPath loopVisible (some nextBlock) (some stepEntry) stepEntry st3 body
+      let st5 ← match cond? with
+        | none => .ok (setBlock st4 hdrId { scopes := loopPath, instr := .jump bodyEntry })
+        | some ce => do
+          let ce' ← lowerExpr te globalNames funNames loopVisible ce
+          .ok (setBlock st4 hdrId { scopes := loopPath, instr := .branch ce' bodyEntry nextBlock })
+      .ok (initEntry, st5)
+termination_by structural fuel
+
+def lowerStmtSeqFuel (te : TagEnv) (globalNames funNames : List String)
+    (fuel : Nat) (scopePath : List ScopeId) (visible : List DeclId)
+    (breakTgt contTgt : Option BlockId) (nextBlock : BlockId)
+    (st : CfgState) (ss : List RawStmt) : Except Diagnostic (BlockId × CfgState) :=
+  match fuel with
+  | 0 => .error (.mkErr "E_INTERNAL_FUEL" "statement lowering fuel exhausted")
+  | fuel + 1 =>
+    match ss with
     | [] => .ok (nextBlock, st)
-    | [s] => lowerStmtToCfg te globalNames funNames scopePath visible breakTgt contTgt nextBlock st s
+    | [s] => lowerStmtToCfgFuel te globalNames funNames fuel scopePath visible breakTgt contTgt nextBlock st s
     | s :: rest =>
       match asDecl? s with
       | some (did, _nm, ty, init?, isConst) => do
@@ -466,7 +491,7 @@ where
           scopes := addScopeDecl (ensureScope st.scopes sid) sid did ty isConst
           decls  := did :: st.decls }
         let vis1 := did :: visible
-        let (restEntry, st2) ← lowerStmtSeq te globalNames funNames scopePath vis1 breakTgt contTgt nextBlock st1 rest
+        let (restEntry, st2) ← lowerStmtSeqFuel te globalNames funNames fuel scopePath vis1 breakTgt contTgt nextBlock st1 rest
         match init? with
         | none => .ok (restEntry, st2)
         | some ie => do
@@ -475,8 +500,17 @@ where
           let blk : Block := { scopes := scopePath, instr := .init did ie' restEntry }
           .ok (bid, { st2 with blocks := st2.blocks ++ [blk] })
       | none => do
-        let (restEntry, st1) ← lowerStmtSeq te globalNames funNames scopePath visible breakTgt contTgt nextBlock st rest
-        lowerStmtToCfg te globalNames funNames scopePath visible breakTgt contTgt restEntry st1 s
+        let (restEntry, st1) ← lowerStmtSeqFuel te globalNames funNames fuel scopePath visible breakTgt contTgt nextBlock st rest
+        lowerStmtToCfgFuel te globalNames funNames fuel scopePath visible breakTgt contTgt restEntry st1 s
+termination_by structural fuel
+end
+
+def lowerStmtToCfg (te : TagEnv) (globalNames funNames : List String)
+    (scopePath : List ScopeId) (visible : List DeclId)
+    (breakTgt contTgt : Option BlockId) (nextBlock : BlockId)
+    (st : CfgState) (s : RawStmt) : Except Diagnostic (BlockId × CfgState) :=
+  lowerStmtToCfgFuel te globalNames funNames (rawStmtFuel s + 1)
+    scopePath visible breakTgt contTgt nextBlock st s
 
 -- =========================================================================
 -- Structural Well-Formedness (`ProgramWF`) & Proof-Carrying Check
