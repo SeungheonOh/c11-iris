@@ -1052,7 +1052,10 @@ def borrowReadResource? {u : Level} {prop : Q(Type u)}
   if isInt then
     if let some (aid, dom, idx) ← extractObjPtr? p then
       let domW ← whnf dom
-      if domW.isAppOfArity ``C11.SubobjDomain.array 2 then
+      let tryArr :=
+        domW.isAppOfArity ``C11.SubobjDomain.array 2 ||
+        !(domW.isAppOf ``C11.SubobjDomain.single || domW.isAppOf ``C11.SubobjDomain.raw)
+      if tryArr then
         let τi := τW.getArg! 0
         let foundArr ← hyps.removeG false fun name vid pBool ty => do
           let tyW := ty.consumeMData
@@ -1755,9 +1758,37 @@ partial def synthROEval {u : Level} {prop : Q(Type u)}
       | throwIPMError m!"c11_eval: arrayShift needs a local `G.prog = P` or `G.prog.tagEnv = te` hypothesis"
     let domRes ← mkAppM ``C11.resolveDomain #[teC, dom]
     let domW ← whnf domRes
-    unless domW.isAppOfArity ``Option.some 2 do
-      throwIPMError m!"c11_eval: arrayShift `resolveDomain` failed for {dom}"
-    let di := domW.getArg! 1
+    let (di, hdom) ← (do
+      if domW.isAppOfArity ``Option.some 2 then
+        return (domW.getArg! 1, ← mkEqRefl domRes)
+      let some teRaw ← (do
+        let gTy ← whnf (← inferType G)
+        let gTyArgs := gTy.getAppArgs
+        let gProg := mkAppN (mkConst ``C11.IrisLogic.C11GS.prog) #[gTyArgs[0]!, gTyArgs[1]!, G]
+        return some (← mkAppM ``C11.Program.tagEnv #[gProg])) | throwIPMError "unreachable"
+      for decl in ← getLCtx do
+        if decl.isImplementationDetail then continue
+        let dty ← instantiateMVars decl.type
+        if let some (_, lhs, rhs) := dty.eq? then
+          let lhsW := lhs.consumeMData
+          let rhsW := rhs.consumeMData
+          if lhsW.isAppOfArity ``C11.resolveDomain 2 && rhsW.isAppOfArity ``Option.some 2 then
+            let s ← saveState
+            try
+              let okDom ← isDefEq (lhsW.getArg! 1) dom
+              let okTe := (← isDefEq (lhsW.getArg! 0) teRaw) || (← isDefEq (lhsW.getArg! 0) teC)
+              if okDom && okTe then
+                let diFound := rhsW.getArg! 1
+                let hdomPf ←
+                  if ← isDefEq (lhsW.getArg! 0) teC then
+                    pure decl.toExpr
+                  else
+                    mkEqTrans (← mkCongrFun (← mkCongrArg (mkConst ``C11.resolveDomain) (← mkEqSymm htag)) dom) decl.toExpr
+                return (diFound, hdomPf)
+              restoreState s
+            catch _ =>
+              restoreState s
+      throwIPMError m!"c11_eval: arrayShift `resolveDomain` failed for {dom}")
     let idxInt ← mkAppM ``Int.ofNat #[idx]
     let sumInt ← mkAppM ``HAdd.hAdd #[idxInt, delta]
     let diCount ← whnf (← mkProjection di `count)
@@ -1774,7 +1805,6 @@ partial def synthROEval {u : Level} {prop : Q(Type u)}
           pure (sW.getArg! 0)
         else
           mkAppM ``Int.toNat #[sumInt])
-    let hdom ← mkEqRefl domRes
     let hloM ← mkFreshExprMVar (← mkAppM ``LE.le #[← mkAppOptM ``OfNat.ofNat #[mkConst ``Int, mkRawNatLit 0, none], sumInt])
     solveEvalSideOrGoal hloM
     let hhiM ← mkFreshExprMVar (← mkAppM ``LE.le #[sumInt, diCountInt])

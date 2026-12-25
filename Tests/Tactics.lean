@@ -1518,6 +1518,95 @@ theorem test_bare_store_symbolic_size_skips_empty_slice {GF : BundledGFunctors} 
   isplitr; · ipureintro; rfl
   iframe
 
+-- 6q. Slice split/merge, convPtr-malloc, free-with-slices, and FullBlock slot pop
+theorem test_c11_split_merge_fullblock {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
+    (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState) (hsz : am.size = 16) :
+    Slice (GF := GF) aid 0 1 am Eeff (List.replicate 16 .unspec) ⊢
+      C11.IrisLogic.FullBlock aid am Eeff := by
+  iintro Hs
+  c11_split_slice Hs at [4, 4] as [H0, H1, H2]
+  c11_merge_fullblock [H0, H1, H2] as Hfb
+  iexact Hfb
+
+theorem test_c11_malloc_convPtr_and_free_slices {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
+    (a : Activation) (_hprog : G.prog = genTacProg) :
+    (emp : IProp GF) ⊢
+      WP (ExecExpr.expr a (.convPtr (.int tInt) (.malloc (some (.int tInt)) 8 8)) [])
+          @ Stuckness.NotStuck; ⊤ {{ v, ⌜∃ p, v = Val.ofPtr p⌝ }} := by
+  iintro _
+  c11_malloc
+  · c11_val; ipureintro; exact ⟨.null, rfl⟩
+  · iintro %aid %p %am Hheap %⟨hsz, hal⟩
+    unfold HeapObj
+    icases Hheap with ⟨%aid', %am', %⟨hp_eq, _, _, _, _, _, _⟩, Hm, #Hinfo, %⟨hsz', _⟩, Hs⟩
+    c11_val; ipureintro; exact ⟨p, rfl⟩
+
+theorem test_c11_free_null_bare {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
+    (a : Activation) :
+    (emp : IProp GF) ⊢
+      WP (ExecExpr.expr a (.free (.val (.ofPtr .null))) []) @ Stuckness.NotStuck; ⊤
+        {{ v, ⌜v = .unit⌝ }} := by
+  iintro _
+  c11_free
+  c11_val
+  ipureintro; rfl
+
+theorem test_c11_free_with_slices {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
+    (a : Activation) (aid : AllocId) (am : AllocMeta) (hsz : am.size = 8) :
+    let p : PtrVal := C11.initialHeapPtr aid (some (.int tInt)) am.size
+    C11.IrisLogic.malloced (GF := GF) p (.int tInt) ∗
+      Slice (GF := GF) aid 0 1 am (.planned (.int tInt)) (List.replicate 4 .unspec) ∗
+      Slice (GF := GF) aid 4 1 am (.planned (.int tInt)) (List.replicate 4 .unspec) ⊢
+      WP (ExecExpr.expr a (.free (.val (.ofPtr p))) []) @ Stuckness.NotStuck; ⊤
+        {{ v, ⌜v = .unit⌝ }} := by
+  intro p
+  iintro ⟨Hm, Hs0, Hs1⟩
+  c11_free Hm with [Hs0, Hs1]
+  c11_val
+  ipureintro; rfl
+
+theorem test_c11_pop_slot_fullblock {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
+    (hprog : G.prog = genTacProg) (aid : AllocId) :
+    let sl : Slot := ⟨1, aid, .int tInt, false⟩
+    let am : AllocMeta := sl.meta G.prog.tagEnv
+    let a : Activation := ⟨some 0, [⟨1, [(1, aid)]⟩], []⟩
+    C11.IrisLogic.SlotLife (GF := GF) sl ∗
+      C11.IrisLogic.FullBlock (GF := GF) aid am (.declared (.int tInt)) ⊢
+      WP (ExecExpr.transfer a (.ret (Val.ofInt tInt 7)) []) @ Stuckness.NotStuck; ⊤
+        {{ v, ⌜v = Val.ofInt tInt 7⌝ }} := by
+  intro sl am a
+  have hsz : am.size = 4 := by simp [am, Slot.meta, sl, hprog]; decide
+  iintro ⟨Hl, Hfb⟩
+  c11_pop_scope
+  c11_return
+  c11_val
+  ipureintro; rfl
+
+/-- Symbolic `SubobjDomain` `arrayShift` + `ArraySlice` load resolves via local
+    `resolveDomain` and `validTypedAccess` hypotheses. -/
+theorem test_c11_eval_arraySlice_symbolic_domain {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
+    (hprog : G.prog = genTacProg)
+    (aid : AllocId) (am : AllocMeta) (Eeff : EffTypeState)
+    (q : Qp) (n idx : Nat) (arr : Nat → Int) (hdom : C11.SubobjDomain)
+    (hd : C11.resolveDomain G.prog.tagEnv hdom =
+      some { base := 0, elem := .int tInt, stride := 4, count := n })
+    (hvta : C11.IrisLogic.validTypedAccess G.prog.tagEnv am Eeff (.obj aid hdom idx) (.int tInt) aid (idx * 4))
+    (hidx : idx < n) (hir : C11.inRange tInt (arr idx) = true) :
+    let a : Activation := ⟨some 0, [], []⟩
+    ArraySlice (GF := GF) aid am Eeff 0 4 q (encodeInt tInt) n arr ⊢
+      WP (ExecExpr.expr a
+            (.load (.int tInt) (.arrayShift (.val (.ofPtr (.obj aid hdom 0))) (.val (.ofInt tULong (Int.ofNat idx))))) [])
+        @ Stuckness.NotStuck; ⊤
+        {{ v, ⌜v = Val.ofInt tInt (arr idx)⌝ ∗
+              ArraySlice (GF := GF) aid am Eeff 0 4 q (encodeInt tInt) n arr }} := by
+  intro a
+  iintro Harr
+  c11_eval
+  c11_val
+  isplitr
+  · ipureintro; rfl
+  · iexact Harr
+
 -- Automated axiom gate for all tests in `Tests.Tactics`
 #eval show Lean.MetaM Unit from do
   let allowed : List Lean.Name := [``propext, ``Classical.choice, ``Quot.sound]
@@ -1605,7 +1694,13 @@ theorem test_bare_store_symbolic_size_skips_empty_slice {GF : BundledGFunctors} 
     ``test_bare_store_skips_empty_slice_before,
     ``test_bare_store_establish_untyped_skips_empty_slice,
     ``test_bare_store_establish_planned_skips_empty_slice,
-    ``test_bare_store_symbolic_size_skips_empty_slice
+    ``test_bare_store_symbolic_size_skips_empty_slice,
+    ``test_c11_split_merge_fullblock,
+    ``test_c11_malloc_convPtr_and_free_slices,
+    ``test_c11_free_null_bare,
+    ``test_c11_free_with_slices,
+    ``test_c11_pop_slot_fullblock,
+    ``test_c11_eval_arraySlice_symbolic_domain
   ]
   for nm in targets do
     let axs ← Lean.collectAxioms nm

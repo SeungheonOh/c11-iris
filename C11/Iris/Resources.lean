@@ -488,6 +488,87 @@ theorem wp_free_obj (a : Activation) (p : PtrVal) (τ : CType) (ks : List Frame)
   iintro ⟨%aid, %am, %⟨hp, hsz_pos, hsz_le, _, _, _, _⟩, Hm, #Hinfo, %Eeff, Hfb⟩ Hcont
   iapply wp_free a p τ aid am Eeff ks (by omega) hsz_pos hp $$ Hm Hfb Hcont
 
+/-- Nondeterministic `malloc` followed immediately by `(τ*)` cast (as emitted by Clang
+    for `T *p = malloc(sizeof(T))`), stepping through `convPtr` on both branches. -/
+theorem wp_convPtr_malloc_obj (a : Activation) (τ : CType) (sz al : Nat) (ks : List Frame)
+    (hsz_pos : sz > 0) (hsz_ty : sizeof G.prog.tagEnv τ > 0)
+    (hsz_fit : sizeof G.prog.tagEnv τ ≤ sz)
+    (hal_pos : al > 0) (hal_fit : max 1 (alignof G.prog.tagEnv τ) ≤ al)
+    (hnotChar : isCharacterType τ = false) :
+    ▷ ((WP (finish (.ofPtr .null) ks) @ s; E {{ Φ }}) ∧
+       (∀ (_aid : AllocId) (p : PtrVal) (am : AllocMeta),
+         HeapObj (GF := GF) p τ
+           (fun a' m' => iprop(⌜m'.size = sz ∧ m'.align = al⌝ ∗
+             Slice a' 0 1 m' (.planned τ) (List.replicate sz .unspec))) -∗
+         ⌜am.size = sz ∧ am.align = al⌝ -∗
+         WP (finish (.ofPtr p) ks) @ s; E {{ Φ }})) ⊢
+      WP (ExecExpr.expr a (.convPtr τ (.malloc (some τ) sz al)) ks) @ s; E {{ Φ }} := by
+  have hres0 : C11.resolvePath G.prog.tagEnv τ [] = some (0, τ) := rfl
+  iintro Hcont
+  iapply wp_step_det_pure rfl (fun _ _ _ => rfl)
+  iintro !>
+  iapply wp_malloc_obj a τ sz al (.expr a (.convPtr τ) :: ks)
+    hsz_pos hsz_ty hsz_fit hal_pos hal_fit
+  iintro !>
+  isplit
+  · dsimp only [finish]
+    iapply wp_step_det_pure (e' := finish (.ofPtr .null) ks) rfl (fun _ _ _ => by
+      simp [C11.stepList, C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr,
+        C11.convPtr, finish])
+    iintro !>
+    cases ks with
+    | nil =>
+      dsimp only [finish] at *
+      iapply and_elim_l $$ Hcont
+    | cons k ks' =>
+      dsimp only [finish] at *
+      iapply and_elim_l $$ Hcont
+  · ihave Hok : ∀ (_aid : AllocId) (p : PtrVal) (am : AllocMeta),
+        HeapObj (GF := GF) p τ
+          (fun a' m' => iprop(⌜m'.size = sz ∧ m'.align = al⌝ ∗
+            Slice a' 0 1 m' (.planned τ) (List.replicate sz .unspec))) -∗
+        ⌜am.size = sz ∧ am.align = al⌝ -∗
+        WP (finish (.ofPtr p) ks) @ s; E {{ Φ }} $$ [Hcont]
+    · iapply and_elim_r $$ Hcont
+    iintro %aid %p %am Hheap %⟨hsz, hal⟩
+    unfold HeapObj
+    icases Hheap with ⟨%aid', %am', %⟨hp_eq, hsz_ty', hsz_le', hal_le', hdur', horig', hro'⟩, Hm, #Hinfo, %⟨hsz', hal'⟩, Hsl⟩
+    dsimp only [finish]
+    have hcv : ∀ m, C11.requireLive m aid' = .ok am' →
+        C11.convPtr G.prog.tagEnv m τ p = .ok p := by
+      intro m hreq
+      rw [hp_eq]
+      simp [C11.convPtr, C11.initialHeapPtr, hreq, C11.resolveDomain, hres0,
+        hsz_ty, hnotChar]
+      rfl
+    iapply wp_step_det_slice (e' := finish (.ofPtr p) ks) (by simp [List.length_replicate]; exact hsz_pos) rfl
+      (fun σ hp _ hreq => by
+        simp [C11.stepList, C11.stepsTagged, C11.stepResumeExpr, C11.valAsPtr?, Val.ofPtr,
+          hp, hcv σ.mem hreq, finish])
+      $$ Hsl
+    iintro !> Hsl
+    cases ks with
+    | nil =>
+      dsimp only [finish] at *
+      iapply Hok $$ %aid %p %am [Hm Hsl] %⟨hsz, hal⟩
+      iexists aid', am'
+      isplitr
+      · ipureintro; exact ⟨hp_eq, hsz_ty', hsz_le', hal_le', hdur', horig', hro'⟩
+      · iframe Hm Hinfo
+        isplitr
+        · ipureintro; exact ⟨hsz', hal'⟩
+        · iexact Hsl
+    | cons k ks' =>
+      dsimp only [finish] at *
+      iapply Hok $$ %aid %p %am [Hm Hsl] %⟨hsz, hal⟩
+      iexists aid', am'
+      isplitr
+      · ipureintro; exact ⟨hp_eq, hsz_ty', hsz_le', hal_le', hdur', horig', hro'⟩
+      · iframe Hm Hinfo
+        isplitr
+        · ipureintro; exact ⟨hsz', hal'⟩
+        · iexact Hsl
+
 /-- Lift a deterministic `.empty`-effect step that depends on a live allocation into
     monitored `WPΔ` using any fractional `PointsTo` for that allocation. -/
 theorem wpΔ_step_det_pt {δ : Bound} {e e' : ExecExpr} {am : AllocMeta} {Eeff : EffTypeState}
@@ -577,6 +658,153 @@ theorem tac_c11_store_establish_slice_ptr {Δ Δ' Δ'' : IProp GF}
   iapply hcont
   iframe HΔ'' Hsl'
 
+/-- Helper: `ExecExpr.fault r` is irreducible in the C11 operational semantics. -/
+private theorem fault_irreducible (r : C11.FaultReason) (σ : C11.State) :
+    ∀ o e' σ' et, ¬ C11.cPrimStep (ExecExpr.fault r, σ) o (e', σ', et) := by
+  intro o e' σ' et h'
+  cases o <;> cases et <;> try exact False.elim h'
+  have hmem : (e', σ') ∈ C11.stepList (ExecExpr.fault r) σ := h'
+  simp [C11.stepList, C11.stepsTagged] at hmem
+
+/-- Every single-step `.load` redex with empty continuation is weakly atomic
+    (reduces in one step to `.val _` or `.fault _`, both irreducible). -/
+instance instAtomic_load (a : Activation) (τ : CType) (v : Val) :
+    Language.Atomic (State := C11.State) .WeaklyAtomic
+      (ExecExpr.resume (.expr a (.load τ)) v []) where
+  atomic {σ obs e' σ' eₜ} hstep := by
+    cases obs <;> cases eₜ <;> try exact False.elim hstep
+    have hmem : (e', σ') ∈ C11.stepList (ExecExpr.resume (.expr a (.load τ)) v []) σ := hstep
+    simp only [C11.stepList, C11.stepsTagged, C11.stepResumeExpr, List.mem_map] at hmem
+    match hptr : C11.valAsPtr? v with
+    | none =>
+      simp [hptr] at hmem; rcases hmem with ⟨rfl, rfl⟩
+      exact fault_irreducible .invalidPointer _
+    | some p =>
+      simp [hptr] at hmem
+      cases hld : C11.loadObj σ.prog.tagEnv σ.cfg.strictAliasing σ.mem p τ with
+      | ok lv =>
+        simp [hld, C11.finish] at hmem; rcases hmem with ⟨rfl, rfl⟩
+        exact Language.val_irreducible (e := ExecExpr.val (.loaded lv)) rfl σ'
+      | error f =>
+        simp [hld] at hmem; rcases hmem with ⟨rfl, rfl⟩
+        exact fault_irreducible f σ'
+
+/-- Every single-step `.storeJoin` redex with empty continuation is weakly atomic
+    (reduces in one step to `.val _` or `.fault _`, both irreducible). -/
+instance instAtomic_storeJoin (a : Activation) (τ : CType) (hist : Footprint) (v : Val) :
+    Language.Atomic (State := C11.State) .WeaklyAtomic
+      (ExecExpr.resume (.expr a (.storeJoin τ hist)) v []) where
+  atomic {σ obs e' σ' eₜ} hstep := by
+    cases obs <;> cases eₜ <;> try exact False.elim hstep
+    have hmem : (e', σ') ∈ C11.stepList (ExecExpr.resume (.expr a (.storeJoin τ hist)) v []) σ := hstep
+    simp only [C11.stepList, C11.stepsTagged, C11.stepResumeExpr] at hmem
+    cases v with
+    | tuple vs =>
+      cases vs with
+      | cons vp rest =>
+        cases rest with
+        | cons vv rest2 =>
+          cases rest2 with
+          | nil =>
+            dsimp only at hmem
+            match hptr : C11.valAsPtr? vp, hlv : C11.valAsLoaded? vv with
+            | some p, some lv =>
+              simp only [hptr, hlv] at hmem
+              split at hmem
+              · simp at hmem; rcases hmem with ⟨rfl, rfl⟩
+                exact fault_irreducible .unsequenced σ'
+              · cases hst : C11.storeObj σ.prog.tagEnv σ.cfg.strictAliasing σ.mem p τ lv with
+                | ok mem' =>
+                  simp [hst, C11.finish] at hmem; rcases hmem with ⟨rfl, rfl⟩
+                  exact Language.val_irreducible (e := ExecExpr.val (.loaded lv)) rfl _
+                | error f =>
+                  simp [hst] at hmem; rcases hmem with ⟨rfl, rfl⟩
+                  exact fault_irreducible f σ'
+            | none, _ =>
+              simp [hptr] at hmem; rcases hmem with ⟨rfl, rfl⟩
+              exact fault_irreducible .malformedCore σ'
+            | some _, none =>
+              simp [hptr, hlv] at hmem; rcases hmem with ⟨rfl, rfl⟩
+              exact fault_irreducible .malformedCore σ'
+          | cons _ _ =>
+            simp at hmem; rcases hmem with ⟨rfl, rfl⟩
+            exact fault_irreducible .malformedCore σ'
+        | nil =>
+          simp at hmem; rcases hmem with ⟨rfl, rfl⟩
+          exact fault_irreducible .malformedCore σ'
+      | nil =>
+        simp at hmem; rcases hmem with ⟨rfl, rfl⟩
+        exact fault_irreducible .malformedCore σ'
+    | _ =>
+      simp at hmem; rcases hmem with ⟨rfl, rfl⟩
+      exact fault_irreducible .malformedCore σ'
+
 end Resources
+
+/-! ## Timeless instances for C11 spatial assertions -/
+
+section Timeless
+
+variable {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
+
+instance instTimeless_allocInfo (aid : AllocId) (am : AllocMeta) :
+    Timeless (allocInfo (GF := GF) aid am) := by
+  unfold allocInfo; infer_instance
+
+instance instTimeless_lifePts (aid : AllocId) (dq : DFrac) (l : Life) :
+    Timeless (lifePts (GF := GF) aid dq l) := by
+  unfold lifePts; infer_instance
+
+instance instTimeless_bytePts (loc : ByteLoc) (dq : DFrac) (mb : Option MemByte) :
+    Timeless (bytePts (GF := GF) loc dq mb) := by
+  unfold bytePts Iris.pointsTo; infer_instance
+
+instance instTimeless_rawBytes (aid : AllocId) (start : Nat) (dq : DFrac) (bs : List MemByte) :
+    Timeless (rawBytes (GF := GF) aid start dq bs) := by
+  induction bs generalizing start with
+  | nil => dsimp only [rawBytes]; infer_instance
+  | cons b rest ih =>
+    dsimp only [rawBytes]
+    have _ := ih (start + 1)
+    infer_instance
+
+instance instTimeless_accessPts (aid : AllocId) (start n : Nat) (dq : DFrac) (ap : AccessPerm) :
+    Timeless (accessPts (GF := GF) aid start n dq ap) := by
+  induction n generalizing start with
+  | zero => dsimp only [accessPts]; infer_instance
+  | succ k ih =>
+    dsimp only [accessPts]
+    have _ := ih (start + 1)
+    infer_instance
+
+instance instTimeless_effTypePts (aid : AllocId) (start n : Nat) (dq : DFrac) (E : EffTypeState) :
+    Timeless (effTypePts (GF := GF) aid start n dq E) := by
+  induction n generalizing start with
+  | zero => dsimp only [effTypePts]; infer_instance
+  | succ k ih =>
+    dsimp only [effTypePts]
+    have _ := ih (start + 1)
+    infer_instance
+
+instance instTimeless_Slice (aid : AllocId) (start : Nat) (q : Qp) (am : AllocMeta)
+    (E : EffTypeState) (bs : List MemByte) :
+    Timeless (Slice (GF := GF) aid start q am E bs) := by
+  unfold Slice; infer_instance
+
+instance instTimeless_PointsTo (am : AllocMeta) (E : EffTypeState) (p : PtrVal) (τ : CType)
+    (q : Qp) (v : LoadedVal) :
+    Timeless (PointsTo (GF := GF) am E p τ q v) := by
+  unfold PointsTo; infer_instance
+
+instance instTimeless_WritablePointsTo (am : AllocMeta) (E : EffTypeState) (p : PtrVal) (τ : CType)
+    (q : Qp) (v : LoadedVal) :
+    Timeless (WritablePointsTo (GF := GF) am E p τ q v) := by
+  unfold WritablePointsTo; infer_instance
+
+instance instTimeless_Writable (x : Place) (τ : CType) (v : LoadedVal) :
+    Timeless (Writable (GF := GF) x τ v) := by
+  unfold Writable; infer_instance
+
+end Timeless
 
 end C11.IrisLogic

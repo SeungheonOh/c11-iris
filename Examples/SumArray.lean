@@ -96,23 +96,9 @@ theorem sum_array_spec {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
   have hroAmA : amA.readOnly = false := by simp [amA, Slot.meta, slA]
   have horigA : amA.origin = .declared arr4 := by simp [amA, Slot.meta, slA]
   -- Split 16-byte array Slice into four 4-byte element Slices
-  have hsp0 := Slice_split_at (GF := GF) slA.aid 0 1 amA (.declared arr4) (List.replicate 16 .unspec) 4
-  rw [show (List.replicate 16 MemByte.unspec).take 4 = List.replicate 4 .unspec from rfl,
-      show (List.replicate 16 MemByte.unspec).drop 4 = List.replicate 12 .unspec from rfl,
-      show (0 : Nat) + (List.replicate 4 MemByte.unspec).length = 4 by decide] at hsp0
   ihave HsA16 : Slice slA.aid 0 1 amA (.declared arr4) (List.replicate 16 .unspec) $$ [HsA]
   · simp only [hsz16]; iexact HsA
-  icases hsp0.mp $$ HsA16 with ⟨Hs0, HsR1⟩
-  have hsp1 := Slice_split_at (GF := GF) slA.aid 4 1 amA (.declared arr4) (List.replicate 12 .unspec) 4
-  rw [show (List.replicate 12 MemByte.unspec).take 4 = List.replicate 4 .unspec from rfl,
-      show (List.replicate 12 MemByte.unspec).drop 4 = List.replicate 8 .unspec from rfl,
-      show (4 : Nat) + (List.replicate 4 MemByte.unspec).length = 8 by decide] at hsp1
-  icases hsp1.mp $$ HsR1 with ⟨Hs1, HsR2⟩
-  have hsp2 := Slice_split_at (GF := GF) slA.aid 8 1 amA (.declared arr4) (List.replicate 8 .unspec) 4
-  rw [show (List.replicate 8 MemByte.unspec).take 4 = List.replicate 4 .unspec from rfl,
-      show (List.replicate 8 MemByte.unspec).drop 4 = List.replicate 4 .unspec from rfl,
-      show (8 : Nat) + (List.replicate 4 MemByte.unspec).length = 12 by decide] at hsp2
-  icases hsp2.mp $$ HsR2 with ⟨Hs2, Hs3⟩
+  c11_split_slice HsA16 at [4, 4, 4] as [Hs0, Hs1, Hs2, Hs3]
   -- Blocks 10, 9, 8, 7: initialize a[0..3] = {10, 20, 30, 40} directly via `c11_store`
   c11_store Hs0; c11_step
   c11_cfg; c11_store Hs1; c11_step
@@ -193,13 +179,8 @@ theorem sum_array_spec {GF : BundledGFunctors} {hlc : HasLC} [G : C11GS hlc GF]
       · unfold FullBlock; iexists bsAll; isplitr; · ipureintro; rw [hbsLen, hszA_eq]
         iexact HsAll
       c11_return
-      iapply wp_transfer_pop_slot ⟨some 0, [⟨1, [(1, slA.aid)]⟩], []⟩ 1 slA.did slA.aid [] []
-        (.ret (.ofInt tInt 100)) [] sumArrayExFun [] arr4 amA (.declared arr4)
-        (by rw [hszA_eq]; decide) hfn1 (by simp [slA]) rfl Nat.zero_lt_one $$ [HlA] HfbA
-      · iapply slotLife_to_stackAlloc $$ HlA
-      · iintro !>
-        c11_pures
-        ipureintro; rfl
+      c11_pures
+      ipureintro; rfl
   · iexists 0
     isplitr
     · ipureintro; omega

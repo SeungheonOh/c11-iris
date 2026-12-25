@@ -3,6 +3,7 @@ module
 public import C11.Iris.Tactics.Core
 public import C11.Iris.Tactics.Step
 public import C11.Iris.Tactics.Eval
+public import C11.Iris.Tactics.Layout
 
 @[expose] public section
 
@@ -1132,20 +1133,76 @@ elab_rules : tactic
   | `(tactic| c11_store) => elabC11Store none
   | `(tactic| c11_store $h:ident) => elabC11Store (some h.getId)
 
-/-- Invoke `wp_malloc_obj`, cleanly splitting into the `null` and `success` branches. -/
-macro "c11_malloc" : tactic =>
-  `(tactic| (
-    iapply C11.IrisLogic.wp_malloc_obj _ _ _ _ _
-      (by c11_arith) (by c11_arith) (by c11_arith) (by c11_arith) (by c11_arith)
-    iintro !>
-    isplit))
+/-- Invoke `wp_convPtr_malloc_obj` (for Clang's `(T*)malloc(sizeof(T))`) or
+    `wp_malloc_obj` (for raw `.malloc (some τ) sz al`), discharging size/alignment
+    and `isCharacterType` side goals automatically and splitting into `null` and
+    `success` branches. -/
+syntax "c11_malloc" : tactic
 
-/-- Free a heap pointer using `wp_free_null` or `wp_free_obj` (consuming `Freeable`). -/
-macro "c11_free" h:specPat : tactic =>
-  `(tactic| (
-    first
-    | (iapply C11.IrisLogic.wp_free_null; iintro !>; c11_norm)
-    | (iapply C11.IrisLogic.wp_free_obj $$ $h; iintro !>; c11_norm)))
+elab_rules : tactic
+  | `(tactic| c11_malloc) => do
+    stripLaters
+    let g0 ← getMainGoal
+    let isConvPtr ← g0.withContext do
+      let t0 ← instantiateMVars (← g0.getType)
+      let some irisG := parseIrisGoal? t0 | return false
+      let some (_, _, _, _, eRaw, _) := parseWpApp? irisG.goal | return false
+      let e ← whnfHead eRaw
+      unless e.isAppOfArity ``C11.ExecExpr.expr 3 do return false
+      let term ← whnf (e.getArg! 1)
+      unless term.isAppOfArity ``C11.Term.convPtr 2 do return false
+      let inner ← whnf (term.getArg! 1)
+      return inner.isAppOfArity ``C11.Term.malloc 3
+    if isConvPtr then
+      evalTactic (← `(tactic| (
+        iapply C11.IrisLogic.wp_convPtr_malloc_obj _ _ _ _ _
+          (by c11_arith) (by c11_arith) (by c11_arith) (by c11_arith) (by c11_arith) (by decide)
+        iintro !>
+        isplit)))
+    else
+      evalTactic (← `(tactic| (
+        iapply C11.IrisLogic.wp_malloc_obj _ _ _ _ _
+          (by c11_arith) (by c11_arith) (by c11_arith) (by c11_arith) (by c11_arith)
+        iintro !>
+        isplit)))
+
+/-- Free a heap pointer:
+    - `c11_free` — steps `Term.free` (if present), evaluates the pointer via `c11_eval`,
+      and closes `wp_free_null` on `NULL`.
+    - `c11_free H` — steps `Term.free` (if present), evaluates the pointer via `c11_eval`,
+      and applies `wp_free_null` or `wp_free_obj $$ H`.
+    - `c11_free Hm with [Hs1, Hs2, ...]` — merges contiguous `Slice`s covering the object
+      into `FullBlock` and applies `wp_free`. -/
+syntax "c11_free" : tactic
+syntax "c11_free " colGt specPat : tactic
+syntax "c11_free " colGt ident " with " "[" ident,+ "]" : tactic
+
+macro_rules
+  | `(tactic| c11_free) =>
+    `(tactic| (
+      try (iapply C11.IrisLogic.wp_term_free; iintro !>; c11_norm)
+      try c11_eval
+      iapply C11.IrisLogic.wp_free_null
+      iintro !>; c11_norm))
+  | `(tactic| c11_free $h:specPat) =>
+    `(tactic| (
+      try (iapply C11.IrisLogic.wp_term_free; iintro !>; c11_norm)
+      try c11_eval
+      first
+      | (iapply C11.IrisLogic.wp_free_null; iintro !>; c11_norm)
+      | (iapply C11.IrisLogic.wp_free_obj $$ $h; iintro !>; c11_norm)))
+  | `(tactic| c11_free $hm:ident with [$hs:ident,*]) => do
+    let spm : Lean.TSyntax `specPat ← `(specPat| $hm:ident)
+    let tmp := Lean.mkIdent `__c11_hfb_tmp
+    let spTmp : Lean.TSyntax `specPat ← `(specPat| $tmp:ident)
+    `(tactic| (
+      try (iapply C11.IrisLogic.wp_term_free; iintro !>; c11_norm)
+      try c11_eval
+      c11_merge_fullblock [$hs,*] as $tmp
+      iapply C11.IrisLogic.wp_free _ _ _ _ _ _ _
+        (by c11_arith) (by c11_arith) (by first | rfl | (simp only [C11.initialHeapPtr, *]; rfl))
+        $$ $spm $spTmp
+      iintro !>; c11_norm))
 
 end
 

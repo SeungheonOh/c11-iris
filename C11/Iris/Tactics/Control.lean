@@ -73,6 +73,27 @@ theorem tac_c11_pop_raw {Δ Δ'' : IProp GF}
   iapply wp_transfer_pop_raw a sid sl restSlots restScopes dst ks fdef targetScopes hfn hscopes htgt hgt $$ Hraw
   iapply hcont $$ HΔ''
 
+theorem tac_c11_pop_slot_fb {Δ Δ1 Δ'' : IProp GF}
+    (a : Activation) (sid : ScopeId) (sl : Slot) (am : AllocMeta) (Eeff : C11.EffTypeState)
+    (restSlots : List (DeclId × AllocId)) (restScopes : List LiveScope)
+    (dst : Target) (ks : List Frame) (fdef : FunDef) (targetScopes : List ScopeId)
+    (hsz_pos : am.size > 0)
+    (hfn : a.fn.bind (lookupFunById G.prog) = some fdef)
+    (hscopes : a.scopes = ⟨sid, (sl.did, sl.aid) :: restSlots⟩ :: restScopes)
+    (htgt : (match dst with | .ret _ => some [] | .block pc => (fdef.blocks[pc]?).map (·.scopes)) = some targetScopes)
+    (hgt : a.scopes.length > commonPrefixLen a.scopePath targetScopes)
+    (hsplit1 : Δ ⊢ Δ1 ∗ FullBlock (GF := GF) sl.aid am Eeff)
+    (hsplit2 : Δ1 ⊢ Δ'' ∗ SlotLife (GF := GF) sl)
+    (hcont : Δ'' ⊢ ▷ WP (ExecExpr.transfer { a with scopes := ⟨sid, restSlots⟩ :: restScopes } dst ks) @ s; E {{ Φ }}) :
+    Δ ⊢ WP (ExecExpr.transfer a dst ks) @ s; E {{ Φ }} := by
+  iintro HΔ
+  ihave ⟨HΔ1, Hfb⟩ := hsplit1 $$ HΔ
+  ihave ⟨HΔ'', Hl⟩ := hsplit2 $$ HΔ1
+  iapply wp_transfer_pop_slot a sid sl.did sl.aid restSlots restScopes dst ks fdef targetScopes
+    sl.ty am Eeff hsz_pos hfn hscopes htgt hgt $$ [Hl] Hfb
+  · iapply slotLife_to_stackAlloc $$ Hl
+  · iapply hcont $$ HΔ''
+
 theorem tac_c11_ret_var {Δ Δ'' : IProp GF}
     (a : Activation) (sl : Slot)
     (restParams : List (DeclId × AllocId)) (v : Val) (ks : List Frame)
@@ -544,7 +565,26 @@ def solveControlSide? (m : Expr) : TacticM Bool := do
     restoreState s
     return false
 
-/-- Pop one slot (`Var` or `VarRaw`) from the top scope of `ExecExpr.transfer a dst ks`. -/
+/-- Match a `SlotLife sl` spatial hypothesis against `aid`. -/
+def matchSlotLife? (aid : Expr) (ty : Expr) : MetaM (Option Expr) := do
+  let ty := ty.consumeMData
+  if ty.isAppOfArity ``C11.IrisLogic.SlotLife 4 then
+    let sl := ty.getArg! 3
+    let slAid ← whnf (← mkProjection sl `aid)
+    if ← isDefEq slAid aid then
+      return some sl
+  return none
+
+/-- Match a `FullBlock aid am Eeff` spatial hypothesis against `aid`. -/
+def matchFullBlock? (aid : Expr) (ty : Expr) : MetaM (Option (Expr × Expr)) := do
+  let ty := ty.consumeMData
+  if ty.isAppOfArity ``C11.IrisLogic.FullBlock 6 then
+    let fbAid := ty.getArg! 3
+    if ← isDefEq fbAid aid then
+      return some (ty.getArg! 4, ty.getArg! 5)
+  return none
+
+/-- Pop one slot (`Var`, `VarRaw`, or `(SlotLife, FullBlock)`) from the top scope of `ExecExpr.transfer a dst ks`. -/
 def elabC11PopSlot : TacticM Bool := do
   stripLaters
   let g0 ← getMainGoal
@@ -577,8 +617,6 @@ def elabC11PopSlot : TacticM Bool := do
         let ksW := eW'.getArg! 2
         let found ← hyps.removeG false fun _name _vid _pBool ty =>
           matchSlotRes? did aid ty
-        let some ⟨(isRaw, sl, lv?), eΔ'', hyps'', _, _, _, _, pfSplit⟩ := found
-          | throwIPMError m!"cannot find `Var`/`VarRaw` for slot ({did}, {aid})"
         let scopesW ← whnf (← mkProjection aW `scopes)
         let topScopeW ← whnf (scopesW.getArg! 1)
         let restScopesW := scopesW.getArg! 2
@@ -594,52 +632,83 @@ def elabC11PopSlot : TacticM Bool := do
           mkAppN wpFn #[q(IProp $GF), mkConst ``C11.ExecExpr, mkConst ``C11.Val,
             mkConst ``Iris.Stuckness, instWp, sWp, E, eNext, Φ]
         let laterGoal : Q(IProp $GF) ← mkAppM ``Iris.BI.BIBase.later #[wpNext]
-        let pfCont ← addBIGoal hyps'' laterGoal
-        let fdef ← mkFreshExprMVar (mkConst ``C11.FunDef)
-        let targetScopes ← mkFreshExprMVar (mkApp (mkConst ``List [Level.zero]) (mkConst ``C11.ScopeId))
-        let hfnTy ← mkEq
-          (← mkAppM ``Option.bind #[← mkProjection aW `fn, mkApp (mkConst ``C11.lookupFunById) (← mkAppOptM ``C11.IrisLogic.C11GS.prog #[some hlc, some GF, some G])])
-          (← mkAppM ``Option.some #[fdef])
-        let hfn ← mkFreshExprMVar hfnTy
-        unless ← solveControlSide? hfn do throwIPMError "could not solve hfn"
-        let hscopesTy ← mkEq (← mkProjection aW `scopes)
-          (← mkAppM ``List.cons
-            #[← mkAppM ``C11.LiveScope.mk #[sidW, ← mkAppM ``List.cons #[← mkAppM ``Prod.mk #[← mkProjection sl `did, ← mkProjection sl `aid], restSlotsW]],
-              restScopesW])
-        let hscopes ← mkFreshExprMVar hscopesTy
-        unless ← solveControlSide? hscopes do throwIPMError "could not solve hscopes"
-        let htgt ← mkFreshExprMVar (← do
-          let optList := mkApp (mkConst ``Option [Level.zero]) (mkApp (mkConst ``List [Level.zero]) (mkConst ``C11.ScopeId))
-          let motive := Expr.lam `_t (mkConst ``C11.Target) optList .default
-          let blockCase ← withLocalDeclD `pc (mkConst ``C11.BlockId) fun pc => do
-            let blk ← mkAppM ``getElem? #[← mkProjection fdef `blocks, pc]
-            let sc ← mkAppM ``Option.map #[mkConst ``C11.Block.scopes, blk]
-            mkLambdaFVars #[pc] sc
-          let retCase := Expr.lam `_v (mkConst ``C11.Val)
-            (mkApp (mkApp (mkConst ``Option.some [Level.zero]) (mkApp (mkConst ``List [Level.zero]) (mkConst ``C11.ScopeId)))
-              (mkApp (mkConst ``List.nil [Level.zero]) (mkConst ``C11.ScopeId))) .default
-          let matchExpr := mkAppN (mkConst ``C11.Target.casesOn [Level.succ Level.zero]) #[motive, dstW, blockCase, retCase]
-          mkEq matchExpr (← mkAppM ``Option.some #[targetScopes]))
-        unless ← solveControlSide? htgt do throwIPMError "could not solve htgt"
-        let hgtTy ← mkAppM ``GT.gt
-          #[← mkAppM ``List.length #[← mkProjection aW `scopes],
-            ← mkAppM ``C11.commonPrefixLen #[← mkAppM ``C11.Activation.scopePath #[aW], targetScopes]]
-        let hgt ← mkFreshExprMVar hgtTy
-        unless ← solveControlSide? hgt do throwIPMError "could not solve hgt"
-        let pfSplitMp ← mkAppM ``Iris.BI.BIBase.BiEntails.mp #[pfSplit]
-        let pf ← if isRaw then
-          mkAppOptM ``C11.IrisLogic.tac_c11_pop_raw
-            #[some GF, some hlc, some G, some sWp, some E, some Φ, some ehyps, some eΔ'',
-              some aW, some sidW, some sl, some restSlotsW, some restScopesW, some dstW, some ksW,
-              some fdef, some targetScopes, some hfn, some hscopes, some htgt, some hgt,
-              some pfSplitMp, some pfCont]
-        else
-          mkAppOptM ``C11.IrisLogic.tac_c11_pop_var
-            #[some GF, some hlc, some G, some sWp, some E, some Φ, some ehyps, some eΔ'',
-              some aW, some sidW, some sl, some restSlotsW, some restScopesW, some dstW, some ksW,
-              some fdef, some targetScopes, some lv?.get!, some hfn, some hscopes, some htgt, some hgt,
-              some pfSplitMp, some pfCont]
-        mvar.assign pf
+        let solvePopSides := fun (sl : Expr) => do
+          let fdef ← mkFreshExprMVar (mkConst ``C11.FunDef)
+          let targetScopes ← mkFreshExprMVar (mkApp (mkConst ``List [Level.zero]) (mkConst ``C11.ScopeId))
+          let hfnTy ← mkEq
+            (← mkAppM ``Option.bind #[← mkProjection aW `fn, mkApp (mkConst ``C11.lookupFunById) (← mkAppOptM ``C11.IrisLogic.C11GS.prog #[some hlc, some GF, some G])])
+            (← mkAppM ``Option.some #[fdef])
+          let hfn ← mkFreshExprMVar hfnTy
+          unless ← solveControlSide? hfn do throwIPMError "could not solve hfn"
+          let hscopesTy ← mkEq (← mkProjection aW `scopes)
+            (← mkAppM ``List.cons
+              #[← mkAppM ``C11.LiveScope.mk #[sidW, ← mkAppM ``List.cons #[← mkAppM ``Prod.mk #[← mkProjection sl `did, ← mkProjection sl `aid], restSlotsW]],
+                restScopesW])
+          let hscopes ← mkFreshExprMVar hscopesTy
+          unless ← solveControlSide? hscopes do throwIPMError "could not solve hscopes"
+          let htgt ← mkFreshExprMVar (← do
+            let optList := mkApp (mkConst ``Option [Level.zero]) (mkApp (mkConst ``List [Level.zero]) (mkConst ``C11.ScopeId))
+            let motive := Expr.lam `_t (mkConst ``C11.Target) optList .default
+            let blockCase ← withLocalDeclD `pc (mkConst ``C11.BlockId) fun pc => do
+              let blk ← mkAppM ``getElem? #[← mkProjection fdef `blocks, pc]
+              let sc ← mkAppM ``Option.map #[mkConst ``C11.Block.scopes, blk]
+              mkLambdaFVars #[pc] sc
+            let retCase := Expr.lam `_v (mkConst ``C11.Val)
+              (mkApp (mkApp (mkConst ``Option.some [Level.zero]) (mkApp (mkConst ``List [Level.zero]) (mkConst ``C11.ScopeId)))
+                (mkApp (mkConst ``List.nil [Level.zero]) (mkConst ``C11.ScopeId))) .default
+            let matchExpr := mkAppN (mkConst ``C11.Target.casesOn [Level.succ Level.zero]) #[motive, dstW, blockCase, retCase]
+            mkEq matchExpr (← mkAppM ``Option.some #[targetScopes]))
+          unless ← solveControlSide? htgt do throwIPMError "could not solve htgt"
+          let hgtTy ← mkAppM ``GT.gt
+            #[← mkAppM ``List.length #[← mkProjection aW `scopes],
+              ← mkAppM ``C11.commonPrefixLen #[← mkAppM ``C11.Activation.scopePath #[aW], targetScopes]]
+          let hgt ← mkFreshExprMVar hgtTy
+          unless ← solveControlSide? hgt do throwIPMError "could not solve hgt"
+          return (fdef, targetScopes, hfn, hscopes, htgt, hgt)
+        match found with
+        | some ⟨(isRaw, sl, lv?), eΔ'', hyps'', _, _, _, _, pfSplit⟩ =>
+          let pfCont ← addBIGoal hyps'' laterGoal
+          let (fdef, targetScopes, hfn, hscopes, htgt, hgt) ← solvePopSides sl
+          let pfSplitMp ← mkAppM ``Iris.BI.BIBase.BiEntails.mp #[pfSplit]
+          let pf ← if isRaw then
+            mkAppOptM ``C11.IrisLogic.tac_c11_pop_raw
+              #[some GF, some hlc, some G, some sWp, some E, some Φ, some ehyps, some eΔ'',
+                some aW, some sidW, some sl, some restSlotsW, some restScopesW, some dstW, some ksW,
+                some fdef, some targetScopes, some hfn, some hscopes, some htgt, some hgt,
+                some pfSplitMp, some pfCont]
+          else
+            mkAppOptM ``C11.IrisLogic.tac_c11_pop_var
+              #[some GF, some hlc, some G, some sWp, some E, some Φ, some ehyps, some eΔ'',
+                some aW, some sidW, some sl, some restSlotsW, some restScopesW, some dstW, some ksW,
+                some fdef, some targetScopes, some lv?.get!, some hfn, some hscopes, some htgt, some hgt,
+                some pfSplitMp, some pfCont]
+          mvar.assign pf
+        | none =>
+          -- Fallback: pop `(SlotLife sl, FullBlock sl.aid am Eeff)` via `wp_transfer_pop_slot`.
+          let some ⟨(am, Eeff), eΔ1, hyps1, _, _, _, _, pfSplit1⟩ ←
+              hyps.removeG false fun _name _vid _pBool ty => matchFullBlock? aid ty
+            | throwIPMError m!"cannot find `Var`/`VarRaw` or `(SlotLife, FullBlock)` for slot ({did}, {aid})"
+          let some ⟨sl, eΔ2, hyps2, _, _, _, _, pfSplit2⟩ ←
+              hyps1.removeG false fun _name _vid _pBool ty => matchSlotLife? aid ty
+            | throwIPMError m!"cannot find `SlotLife` for slot ({did}, {aid})"
+          let pfCont ← addBIGoal hyps2 laterGoal
+          let (fdef, targetScopes, hfn, hscopes, htgt, hgt) ← solvePopSides sl
+          let hszPosTy ← mkAppM ``GT.gt #[← mkProjection am `size, mkNatLit 0]
+          let hszPos ← mkFreshExprMVar hszPosTy
+          unless ← solveControlSide? hszPos do
+            let saved ← getGoals
+            setGoals [hszPos.mvarId!]
+            let ok ← tryTac (← `(tactic| c11_arith))
+            setGoals saved
+            unless ok do throwIPMError "could not prove `am.size > 0` for `FullBlock` slot pop"
+          let pfS1 ← mkAppM ``Iris.BI.BIBase.BiEntails.mp #[pfSplit1]
+          let pfS2 ← mkAppM ``Iris.BI.BIBase.BiEntails.mp #[pfSplit2]
+          let pf ← mkAppOptM ``C11.IrisLogic.tac_c11_pop_slot_fb
+            #[some GF, some hlc, some G, some sWp, some E, some Φ, some ehyps, some eΔ1, some eΔ2,
+              some aW, some sidW, some sl, some am, some Eeff, some restSlotsW, some restScopesW,
+              some dstW, some ksW, some fdef, some targetScopes, some hszPos,
+              some hfn, some hscopes, some htgt, some hgt, some pfS1, some pfS2, some pfCont]
+          mvar.assign pf
       stripLaters
       let _ ← tryTac (← `(tactic| c11_norm))
       return true
